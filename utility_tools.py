@@ -1,12 +1,14 @@
 """
-Các công cụ MCP tiện ích đời sống:
-1. Thời tiết chính xác dùng trực tiếp OpenWeatherMap API của bạn (phản hồi ~0.2 giây, hỗ trợ hiện tại & ngày mai).
-2. Đọc báo / Tin tức mới nhất theo chủ đề (RSS VnExpress).
-3. Tra cứu Kết quả Xổ số kiến thiết 3 miền Bắc - Trung - Nam (RSS XSKT).
+Các công cụ MCP tiện ích đời sống mở rộng:
+1. Thời tiết chính xác dùng trực tiếp OpenWeatherMap API của người dùng (~0.2s, hiện tại & dự báo).
+2. Đọc báo đa nguồn từ 5 tờ báo lớn Việt Nam: VnExpress, Tuổi Trẻ, Thanh Niên, Dân Trí, VietnamNet (hỗ trợ chế độ Tổng hợp đa báo).
+3. Tra cứu Kết quả Bóng đá Trực tiếp (Live), các trận quốc tế vừa đá gần đây & lịch sắp tới (ESPN Live API + Bóng đá Việt Nam).
+4. Tra cứu Kết quả Xổ số kiến thiết 3 miền Bắc - Trung - Nam (RSS XSKT).
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import os
 import re
@@ -19,21 +21,95 @@ import httpx
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 DEFAULT_OWM_KEY = "ddc9e1b7171964a244720a31e006bb9e"
 
-NEWS_FEEDS: dict[str, tuple[str, str]] = {
-    "tin_moi": ("Tin mới nhất", "https://vnexpress.net/rss/tin-moi-nhat.rss"),
-    "thoi_su": ("Thời sự", "https://vnexpress.net/rss/thoi-su.rss"),
-    "giao_duc": ("Giáo dục & Tuyển sinh", "https://vnexpress.net/rss/giao-duc.rss"),
-    "khoa_hoc": ("Khoa học", "https://vnexpress.net/rss/khoa-hoc.rss"),
-    "cong_nghe": ("Công nghệ - Số hóa", "https://vnexpress.net/rss/so-hoa.rss"),
-    "the_gioi": ("Thế giới", "https://vnexpress.net/rss/the-gioi.rss"),
-    "kinh_doanh": ("Kinh doanh", "https://vnexpress.net/rss/kinh-doanh.rss"),
-    "the_thao": ("Thể thao", "https://vnexpress.net/rss/the-thao.rss"),
+# ============================================================================
+# HỆ THỐNG RSS ĐA BÁO CHÍ VIỆT NAM (5 TỜ BÁO LỚN)
+# ============================================================================
+MULTI_NEWS_SOURCES: dict[str, dict[str, str]] = {
+    "vnexpress": {
+        "name": "VnExpress",
+        "tin_moi": "https://vnexpress.net/rss/tin-moi-nhat.rss",
+        "thoi_su": "https://vnexpress.net/rss/thoi-su.rss",
+        "giao_duc": "https://vnexpress.net/rss/giao-duc.rss",
+        "khoa_hoc": "https://vnexpress.net/rss/khoa-hoc.rss",
+        "cong_nghe": "https://vnexpress.net/rss/so-hoa.rss",
+        "the_gioi": "https://vnexpress.net/rss/the-gioi.rss",
+        "kinh_doanh": "https://vnexpress.net/rss/kinh-doanh.rss",
+        "the_thao": "https://vnexpress.net/rss/the-thao.rss",
+    },
+    "tuoitre": {
+        "name": "Báo Tuổi Trẻ",
+        "tin_moi": "https://tuoitre.vn/rss/tin-moi-nhat.rss",
+        "thoi_su": "https://tuoitre.vn/rss/thoi-su.rss",
+        "giao_duc": "https://tuoitre.vn/rss/giao-duc.rss",
+        "khoa_hoc": "https://tuoitre.vn/rss/khoa-hoc.rss",
+        "cong_nghe": "https://tuoitre.vn/rss/nhip-song-so.rss",
+        "the_gioi": "https://tuoitre.vn/rss/the-gioi.rss",
+        "kinh_doanh": "https://tuoitre.vn/rss/kinh-doanh.rss",
+        "the_thao": "https://tuoitre.vn/rss/the-thao.rss",
+    },
+    "thanhnien": {
+        "name": "Báo Thanh Niên",
+        "tin_moi": "https://thanhnien.vn/rss/home.rss",
+        "thoi_su": "https://thanhnien.vn/rss/thoi-su.rss",
+        "giao_duc": "https://thanhnien.vn/rss/giao-duc.rss",
+        "khoa_hoc": "https://thanhnien.vn/rss/cong-nghe.rss",
+        "cong_nghe": "https://thanhnien.vn/rss/cong-nghe.rss",
+        "the_gioi": "https://thanhnien.vn/rss/the-gioi.rss",
+        "kinh_doanh": "https://thanhnien.vn/rss/kinh-te.rss",
+        "the_thao": "https://thanhnien.vn/rss/the-thao.rss",
+    },
+    "dantri": {
+        "name": "Báo Dân Trí",
+        "tin_moi": "https://dantri.com.vn/rss/home.rss",
+        "thoi_su": "https://dantri.com.vn/rss/xa-hoi.rss",
+        "giao_duc": "https://dantri.com.vn/rss/giao-duc.rss",
+        "khoa_hoc": "https://dantri.com.vn/rss/khoa-hoc-cong-nghe.rss",
+        "cong_nghe": "https://dantri.com.vn/rss/suc-manh-so.rss",
+        "the_gioi": "https://dantri.com.vn/rss/the-gioi.rss",
+        "kinh_doanh": "https://dantri.com.vn/rss/kinh-doanh.rss",
+        "the_thao": "https://dantri.com.vn/rss/the-thao.rss",
+    },
+    "vietnamnet": {
+        "name": "VietnamNet",
+        "tin_moi": "https://vietnamnet.vn/rss/tin-moi-nhat.rss",
+        "thoi_su": "https://vietnamnet.vn/rss/thoi-su.rss",
+        "giao_duc": "https://vietnamnet.vn/rss/giao-duc.rss",
+        "khoa_hoc": "https://vietnamnet.vn/rss/cong-nghe.rss",
+        "cong_nghe": "https://vietnamnet.vn/rss/cong-nghe.rss",
+        "the_gioi": "https://vietnamnet.vn/rss/the-gioi.rss",
+        "kinh_doanh": "https://vietnamnet.vn/rss/kinh-doanh.rss",
+        "the_thao": "https://vietnamnet.vn/rss/the-thao.rss",
+    },
 }
 
 LOTTERY_FEEDS: dict[str, tuple[str, str]] = {
     "mien_bac": ("Xổ số Miền Bắc (XSMB)", "https://xskt.com.vn/rss-feed/mien-bac-xsmb.rss"),
     "mien_trung": ("Xổ số Miền Trung (XSMT)", "https://xskt.com.vn/rss-feed/mien-trung-xsmt.rss"),
     "mien_nam": ("Xổ số Miền Nam (XSMN)", "https://xskt.com.vn/rss-feed/mien-nam-xsmn.rss"),
+}
+
+# Các giải đấu bóng đá lớn trên thế giới (ESPN Live Scoreboard Codes)
+FOOTBALL_LEAGUES: dict[str, list[tuple[str, str]]] = {
+    "ngoai_hang_anh": [("Ngoại hạng Anh (Premier League)", "eng.1")],
+    "cup_c1": [("Cúp C1 Châu Âu (Champions League)", "uefa.champions")],
+    "cup_c2": [("Cúp C2 Châu Âu (Europa League)", "uefa.europa")],
+    "la_liga": [("La Liga (Tây Ban Nha)", "esp.1")],
+    "serie_a": [("Serie A (Ý)", "ita.1")],
+    "bundesliga": [("Bundesliga (Đức)", "ger.1")],
+    "ligue_1": [("Ligue 1 (Pháp)", "fra.1")],
+    "quoc_te": [
+        ("Giao hữu & Vòng loại Quốc tế FIFA", "fifa.world"),
+        ("UEFA Nations League", "uefa.nations"),
+        ("ASEAN Cup / AFF", "aff.championship"),
+        ("Giao hữu Quốc tế", "fifa.friendly"),
+    ],
+    "tong_hop": [
+        ("Ngoại hạng Anh", "eng.1"),
+        ("Champions League (C1)", "uefa.champions"),
+        ("La Liga", "esp.1"),
+        ("Serie A", "ita.1"),
+        ("Bundesliga", "ger.1"),
+    ],
 }
 
 
@@ -52,7 +128,6 @@ def _remove_accents(s: str) -> str:
 
 
 def _normalize_vn_city_for_owm(loc: str) -> str:
-    """Chuẩn hóa tên tỉnh/thành phố Việt Nam sang truy vấn chuẩn cho OpenWeatherMap."""
     clean = _remove_accents(loc).lower()
     clean = re.sub(r"\b(tinh|thanh pho|tp\.?|quan|huyen)\b", " ", clean)
     clean = re.sub(r"\s+", " ", clean).strip()
@@ -78,7 +153,7 @@ def _normalize_vn_city_for_owm(loc: str) -> str:
 
 
 # ============================================================================
-# 1. THỜI TIẾT DÙNG OPENWEATHERMAP API CỦA NGƯỜI DÙNG (PHẢN HỒI ~0.2 GIÂY)
+# 1. THỜI TIẾT DÙNG OPENWEATHERMAP API CỦA NGƯỜI DÙNG
 # ============================================================================
 def get_weather_forecast(location: str) -> dict[str, Any]:
     loc_input = (location or "Thái Nguyên").strip()
@@ -86,13 +161,11 @@ def get_weather_forecast(location: str) -> dict[str, Any]:
     owm_query = _normalize_vn_city_for_owm(loc_input)
 
     with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}) as client:
-        # 1. Thời tiết hiện tại
         cur_resp = client.get(
             "https://api.openweathermap.org/data/2.5/weather",
             params={"q": owm_query, "appid": api_key, "units": "metric", "lang": "vi"},
         )
         if cur_resp.status_code != 200:
-            # Thử lại với chuỗi gốc người dùng truyền vào
             cur_resp = client.get(
                 "https://api.openweathermap.org/data/2.5/weather",
                 params={"q": loc_input, "appid": api_key, "units": "metric", "lang": "vi"},
@@ -108,7 +181,6 @@ def get_weather_forecast(location: str) -> dict[str, Any]:
         wind_obj = cur_data.get("wind") or {}
         weather_list = cur_data.get("weather") or [{}]
 
-        # 2. Dự báo 48 giờ tới (hôm nay & ngày mai, 3 giờ/mốc -> 16 mốc)
         fc_resp = client.get(
             "https://api.openweathermap.org/data/2.5/forecast",
             params={
@@ -163,46 +235,194 @@ def get_weather_forecast(location: str) -> dict[str, Any]:
 
 
 # ============================================================================
-# 2. ĐỌC BÁO TIN TỨC VIỆT NAM (VNEXPRESS RSS)
+# 2. ĐỌC BÁO ĐA NGUỒN (VNEXPRESS, TUỔI TRẺ, THANH NIÊN, DÂN TRÍ, VIETNAMNET)
 # ============================================================================
-def get_vietnam_news(category: str = "tin_moi", limit: int = 5) -> dict[str, Any]:
+def _fetch_rss_items(client: httpx.Client, source_name: str, url: str, max_items: int) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    try:
+        resp = client.get(url)
+        if resp.status_code != 200:
+            return out
+        root = ET.fromstring(resp.text)
+        for item in root.findall("./channel/item")[:max_items]:
+            title = _strip_html(item.findtext("title") or "")
+            desc = _strip_html(item.findtext("description") or "")
+            if title:
+                out.append(
+                    {
+                        "newspaper": source_name,
+                        "title": title,
+                        "summary": desc[:240],
+                    }
+                )
+    except Exception:
+        pass
+    return out
+
+
+def get_vietnam_news(
+    category: str = "tin_moi",
+    source: str = "tong_hop",
+    limit: int = 5,
+) -> dict[str, Any]:
     cat_key = (category or "tin_moi").strip().lower()
-    if cat_key not in NEWS_FEEDS:
-        cat_key = "tin_moi"
-    cat_label, feed_url = NEWS_FEEDS[cat_key]
+    src_key = (source or "tong_hop").strip().lower()
     limit = max(1, min(int(limit or 5), 8))
 
-    with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
-        resp = client.get(feed_url)
-        resp.raise_for_status()
-        xml_text = resp.text
-
-    root = ET.fromstring(xml_text)
     articles: list[dict[str, str]] = []
-    for item in root.findall("./channel/item")[:limit]:
-        title = _strip_html(item.findtext("title") or "")
-        desc = _strip_html(item.findtext("description") or "")
-        pub_date = (item.findtext("pubDate") or "").strip()
-        if title:
-            articles.append(
-                {
-                    "title": title,
-                    "summary": desc[:260],
-                    "published": pub_date,
-                }
-            )
+    with httpx.Client(timeout=7.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+        if src_key in MULTI_NEWS_SOURCES:
+            src_cfg = MULTI_NEWS_SOURCES[src_key]
+            feed_url = src_cfg.get(cat_key) or src_cfg["tin_moi"]
+            articles = _fetch_rss_items(client, src_cfg["name"], feed_url, limit)
+        else:
+            # Chế độ Tổng hợp đa báo: Lấy tin đầu bảng từ VnExpress, Tuổi Trẻ, Thanh Niên, Dân Trí
+            per_paper = max(2, (limit + 2) // 3)
+            for paper_id in ("vnexpress", "tuoitre", "thanhnien", "dantri"):
+                src_cfg = MULTI_NEWS_SOURCES[paper_id]
+                feed_url = src_cfg.get(cat_key) or src_cfg["tin_moi"]
+                items = _fetch_rss_items(client, src_cfg["name"], feed_url, per_paper)
+                articles.extend(items)
+                if len(articles) >= limit + 2:
+                    break
+            articles = articles[:limit]
 
     return {
         "status": "ok",
-        "source": "VnExpress",
-        "category": cat_label,
+        "source_mode": src_key,
+        "category": cat_key,
         "count": len(articles),
         "articles": articles,
     }
 
 
 # ============================================================================
-# 3. TRA CỨU KẾT QUẢ XỔ SỐ 3 MIỀN (XSKT RSS)
+# 3. KẾT QUẢ BÓNG ĐÁ TRỰC TIẾP & QUỐC TẾ GẦN ĐÂY (ESPN LIVE SCOREBOARD + VN)
+# ============================================================================
+def get_football_scores(league: str = "tong_hop") -> dict[str, Any]:
+    lg_key = (league or "tong_hop").strip().lower()
+
+    # Nếu hỏi riêng về bóng đá Việt Nam -> Đọc tin/kết quả mới nhất từ chuyên mục bóng đá VN
+    if lg_key == "viet_nam":
+        with httpx.Client(timeout=7.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+            vn_items = _fetch_rss_items(client, "VnExpress Bóng đá", "https://vnexpress.net/rss/the-thao.rss", 5)
+            tt_items = _fetch_rss_items(client, "Tuổi Trẻ Thể thao", "https://tuoitre.vn/rss/the-thao.rss", 4)
+        return {
+            "status": "ok",
+            "league": "Thể thao & Bóng đá Việt Nam",
+            "updates": (vn_items + tt_items)[:6],
+        }
+
+    leagues_to_check = FOOTBALL_LEAGUES.get(lg_key) or FOOTBALL_LEAGUES["tong_hop"]
+
+    # ESPN Soccer Scoreboard nhận từng ngày đơn lẻ YYYYMMDD (hoặc để trống cho vòng đấu trực tiếp hiện tại)
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    date_params_list: list[dict[str, str]] = [
+        {},  # Vòng đấu hiện tại & các trận đang Live trực tiếp
+        {"dates": (now_utc - dt.timedelta(days=1)).strftime("%Y%m%d")},
+        {"dates": (now_utc - dt.timedelta(days=2)).strftime("%Y%m%d")},
+    ]
+
+    live_matches: list[dict[str, Any]] = []
+    finished_matches: list[dict[str, Any]] = []
+    upcoming_matches: list[dict[str, Any]] = []
+    seen_event_ids: set[str] = set()
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch_one(args_tuple: tuple[str, str, dict[str, str]]) -> tuple[str, list[dict[str, Any]]]:
+        label, code, q_params = args_tuple
+        try:
+            with httpx.Client(timeout=6.0, headers={"User-Agent": USER_AGENT}) as client:
+                r = client.get(
+                    f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard",
+                    params=q_params,
+                )
+                if r.status_code == 200:
+                    return label, (r.json().get("events") or [])
+        except Exception:
+            pass
+        return label, []
+
+    tasks = [
+        (lg_label, lg_code, qp)
+        for lg_label, lg_code in leagues_to_check
+        for qp in date_params_list
+    ]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_fetch_one, tasks))
+
+    for lg_label, events in results:
+        for ev in events:
+            ev_id = str(ev.get("id") or "")
+            if ev_id and ev_id in seen_event_ids:
+                continue
+            if ev_id:
+                seen_event_ids.add(ev_id)
+
+            comps = ev.get("competitions") or []
+            if not comps:
+                continue
+            comp = comps[0]
+            competitors = comp.get("competitors") or []
+            if len(competitors) < 2:
+                continue
+
+            home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+            away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
+            home_name = (home.get("team") or {}).get("displayName", "")
+            away_name = (away.get("team") or {}).get("displayName", "")
+            home_score = home.get("score", "0")
+            away_score = away.get("score", "0")
+
+            st_obj = ev.get("status") or {}
+            st_type = st_obj.get("type") or {}
+            state = st_type.get("state", "")  # 'in' (đang đá), 'post' (kết thúc), 'pre' (chưa đá)
+            detail_clock = st_type.get("shortDetail") or st_type.get("description") or ""
+
+            # Trích xuất cầu thủ ghi bàn (nếu có)
+            scorers: list[str] = []
+            for d in comp.get("details") or []:
+                if d.get("scoringPlay"):
+                    athletes = d.get("athletesInvolved") or []
+                    clock_v = (d.get("clock") or {}).get("displayValue", "")
+                    if athletes:
+                        a_name = athletes[0].get("displayName", "")
+                        scorers.append(f"{a_name} ({clock_v})" if clock_v else a_name)
+
+            match_info: dict[str, Any] = {
+                "league": lg_label,
+                "date": str(ev.get("date") or "")[:10],
+                "match": f"{home_name} vs {away_name}",
+                "score": f"{home_score} - {away_score}" if state in ("in", "post") else "Chưa đá",
+                "status": detail_clock,
+            }
+            if scorers:
+                match_info["goal_scorers"] = ", ".join(scorers[:5])
+
+            if state == "in":
+                live_matches.append(match_info)
+            elif state == "post":
+                finished_matches.append(match_info)
+            else:
+                upcoming_matches.append(match_info)
+
+    # Sắp xếp trận vừa đá gần nhất lên đầu
+    finished_matches.sort(key=lambda x: x.get("date", ""), reverse=True)
+    upcoming_matches.sort(key=lambda x: x.get("date", ""))
+
+    return {
+        "status": "ok",
+        "live_now_count": len(live_matches),
+        "live_matches": live_matches[:8],
+        "recent_finished_matches": finished_matches[:10],
+        "upcoming_matches": upcoming_matches[:6],
+    }
+
+
+# ============================================================================
+# 4. TRA CỨU KẾT QUẢ XỔ SỐ 3 MIỀN (XSKT RSS)
 # ============================================================================
 def get_lottery_results(region: str = "mien_bac") -> dict[str, Any]:
     reg_norm = _remove_accents(region or "mien_bac").lower()

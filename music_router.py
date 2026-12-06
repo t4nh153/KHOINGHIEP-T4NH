@@ -27,8 +27,8 @@ from typing import Any
 
 import imageio_ffmpeg
 import yt_dlp
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 logger = logging.getLogger("xiaozhi-music-api")
 
@@ -111,23 +111,45 @@ def get_cache_size() -> int:
 
 
 # ==================== YOUTUBE & SOUNDCLOUD CONFIG ====================
-def _get_ydl_opts_yt_fast() -> dict[str, Any]:
-    """Giữ đúng chuẩn YDL_OPTS_YT từ code gốc xiaozhi-music-api của anh bạn."""
+RUNTIME_COOKIE_PATH = os.path.join(tempfile.gettempdir(), "xiaozhi_yt_cookies_live.txt")
+
+
+def _resolve_active_cookie_file() -> str | None:
+    """Lấy file cookie ưu tiên: Cookie nạp qua Web UI -> Biến YOUTUBE_COOKIES -> File cookies.txt."""
+    if os.path.exists(RUNTIME_COOKIE_PATH) and os.path.getsize(RUNTIME_COOKIE_PATH) > 20:
+        return RUNTIME_COOKIE_PATH
+
+    env_ck = os.environ.get("YOUTUBE_COOKIES", "").strip()
+    if env_ck and "# Netscape" in env_ck:
+        try:
+            Path(RUNTIME_COOKIE_PATH).write_text(env_ck, encoding="utf-8")
+            return RUNTIME_COOKIE_PATH
+        except Exception:
+            pass
+
+    if os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 20:
+        try:
+            shutil.copyfile(COOKIE_FILE, RUNTIME_COOKIE_PATH)
+            return RUNTIME_COOKIE_PATH
+        except Exception:
+            return COOKIE_FILE
+    return None
+
+
+def _get_ydl_opts_yt_fast(use_cookie: bool = True) -> dict[str, Any]:
+    """Cấu hình YouTube chuẩn có deno JS runtime, hỗ trợ chạy kèm cookie hoặc không cookie."""
     opts: dict[str, Any] = {
         "format": "bestaudio/best",
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "socket_timeout": 6,
+        "socket_timeout": 5,
     }
-    if os.environ.get("USE_COOKIE") == "1" and os.path.exists(COOKIE_FILE):
-        tmp_cookie = os.path.join(tempfile.gettempdir(), "xiaozhi_yt_cookies.txt")
-        try:
-            shutil.copyfile(COOKIE_FILE, tmp_cookie)
-            opts["cookiefile"] = tmp_cookie
-        except Exception:
-            opts["cookiefile"] = COOKIE_FILE
+    if use_cookie:
+        cfile = _resolve_active_cookie_file()
+        if cfile:
+            opts["cookiefile"] = cfile
     return opts
 
 
@@ -279,48 +301,54 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
         except Exception as exc:
             logger.warning(f"Upstream TV Box failed or timed out: {exc}")
 
-    # 2. Bóc tách YouTube trực tiếp (Bọc Hard Timeout 6.0s để nếu IP Render bị YouTube giam kết nối sẽ cắt ngay, không làm ESP32 timeout!)
+    # 2. ƯU TIÊN YOUTUBE SỐ 1 (Thử với Cookie + deno trước -> nếu cookie hết hạn thử tiếp không cookie + deno)
     def _yt_job() -> dict[str, Any] | None:
-        with yt_dlp.YoutubeDL(_get_ydl_opts_yt_fast()) as ydl:
-            info = ydl.extract_info(f"ytsearch1:{query}", download=False)
-            if info and "entries" in info and len(info["entries"]) > 0:
-                v = info["entries"][0]
-                if v:
-                    formats = v.get("formats", [])
-                    best_fmt = find_best_progressive_audio(formats)
-                    if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
-                        best_fmt = v
-                    if best_fmt and best_fmt.get("url"):
-                        chosen_raw = (
-                            v.get("url")
-                            if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
-                            else best_fmt.get("url")
-                        )
-                        return {
-                            "source": "youtube",
-                            "id": v.get("id"),
-                            "title": v.get("title"),
-                            "duration": v.get("duration"),
-                            "format_id": best_fmt.get("format_id"),
-                            "ext": best_fmt.get("ext") or "m4a",
-                            "stream_type": "direct_progressive",
-                            "raw_url": chosen_raw,
-                            "url": best_fmt.get("url"),
-                        }
+        has_ck = _resolve_active_cookie_file() is not None
+        modes = [True, False] if has_ck else [False]
+        for ck_mode in modes:
+            try:
+                with yt_dlp.YoutubeDL(_get_ydl_opts_yt_fast(use_cookie=ck_mode)) as ydl:
+                    info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+                    if info and "entries" in info and len(info["entries"]) > 0:
+                        v = info["entries"][0]
+                        if v:
+                            formats = v.get("formats", [])
+                            best_fmt = find_best_progressive_audio(formats)
+                            if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
+                                best_fmt = v
+                            if best_fmt and best_fmt.get("url"):
+                                chosen_raw = (
+                                    v.get("url")
+                                    if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
+                                    else best_fmt.get("url")
+                                )
+                                return {
+                                    "source": "youtube",
+                                    "id": v.get("id"),
+                                    "title": v.get("title"),
+                                    "duration": v.get("duration"),
+                                    "format_id": best_fmt.get("format_id"),
+                                    "ext": best_fmt.get("ext") or "m4a",
+                                    "stream_type": "direct_progressive",
+                                    "raw_url": chosen_raw,
+                                    "url": best_fmt.get("url"),
+                                }
 
-                    hls_url = get_hls_fallback_url(formats)
-                    if hls_url:
-                        encoded_hls = urllib.parse.quote(hls_url, safe="")
-                        return {
-                            "source": "youtube_hls_proxied",
-                            "id": v.get("id"),
-                            "title": v.get("title"),
-                            "duration": v.get("duration"),
-                            "ext": "aac",
-                            "stream_type": "server_progressive_stream",
-                            "raw_url": hls_url,
-                            "url": f"{base_host}/stream?m3u8={encoded_hls}",
-                        }
+                            hls_url = get_hls_fallback_url(formats)
+                            if hls_url:
+                                encoded_hls = urllib.parse.quote(hls_url, safe="")
+                                return {
+                                    "source": "youtube_hls_proxied",
+                                    "id": v.get("id"),
+                                    "title": v.get("title"),
+                                    "duration": v.get("duration"),
+                                    "ext": "aac",
+                                    "stream_type": "server_progressive_stream",
+                                    "raw_url": hls_url,
+                                    "url": f"{base_host}/stream?m3u8={encoded_hls}",
+                                }
+            except Exception as inner_e:
+                logger.warning(f"YouTube mode cookie={ck_mode} bỏ qua: {inner_e}")
         return None
 
     try:
@@ -328,14 +356,14 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         fut = ex.submit(_yt_job)
         try:
-            yt_res = fut.result(timeout=6.0)
+            yt_res = fut.result(timeout=8.5)
             if yt_res and yt_res.get("url"):
                 set_cached_music(query, yt_res)
                 return yt_res
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
     except concurrent.futures.TimeoutError:
-        logger.warning("YouTube quá 6s trên IP Cloud -> chuyển nhanh sang SoundCloud để ESP32 không bị timeout!")
+        logger.warning("YouTube quá 8.5s trên IP Cloud -> chuyển nhanh sang SoundCloud!")
     except Exception as exc:
         logger.warning(f"YouTube extract failed: {exc}")
 
@@ -550,6 +578,40 @@ def get_upstream(token: str = Query(...)):
     if token != ADMIN_KEY:
         raise HTTPException(status_code=403, detail="Unauthorized")
     return {"upstream_url": UPSTREAM_NODE_URL}
+
+
+@router.get("/admin/cookie-ui", response_class=HTMLResponse)
+def cookie_upload_page():
+    """Giao diện Web dán trực tiếp cookies.txt mới từ trình duyệt lên Render mà không cần sửa code GitHub."""
+    ck_path = _resolve_active_cookie_file()
+    ck_status = f"Đang có cookie ({os.path.getsize(ck_path)} bytes)" if ck_path and os.path.exists(ck_path) else "Chưa có cookie"
+    return f"""<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><title>Cập nhật YouTube Cookie</title>
+<style>body{{font-family:sans-serif;background:#0f172a;color:#f8fafc;max-width:720px;margin:30px auto;padding:20px}}
+textarea,input{{width:100%;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:8px;padding:10px;margin:8px 0}}
+button{{background:#0284c7;color:#fff;border:0;padding:12px 24px;border-radius:8px;cursor:pointer;font-weight:bold}}</style></head>
+<body><h2>Cập nhật Cookie YouTube cho Xiaozhi</h2>
+<p>Trạng thái hiện tại: <b>{ck_status}</b></p>
+<p><i>Mẹo giữ cookie sống lâu: Mở cửa sổ Ẩn danh (Incognito) -> đăng nhập YouTube -> xuất cookies.txt bằng tiện ích "Get cookies.txt LOCALLY" -> đóng ngay cửa sổ Ẩn danh rồi dán nội dung vào dưới đây:</i></p>
+<form method="post" action="/admin/cookie-ui">
+<label>Mật khẩu Admin (mặc định: duong1983-secret-key):</label>
+<input type="password" name="token" value="duong1983-secret-key" required />
+<label>Nội dung file cookies.txt (# Netscape HTTP Cookie File...):</label>
+<textarea name="cookie_text" rows="12" placeholder="# Netscape HTTP Cookie File..." required></textarea>
+<button type="submit">Lưu & Kích hoạt YouTube Cookie</button>
+</form></body></html>"""
+
+
+@router.post("/admin/cookie-ui", response_class=HTMLResponse)
+def save_cookie_from_ui(token: str = Form(...), cookie_text: str = Form(...)):
+    if token != ADMIN_KEY:
+        raise HTTPException(status_code=403, detail="Sai mật khẩu Admin")
+    Path(RUNTIME_COOKIE_PATH).write_text(cookie_text.strip() + "\n", encoding="utf-8")
+    with CACHE_LOCK:
+        MUSIC_CACHE.clear()
+        TRACK_ID_CACHE.clear()
+    logger.info(f"Đã cập nhật YouTube Cookie mới qua Web UI ({len(cookie_text)} ký tự)!")
+    return "<html><body style='background:#0f172a;color:#34d399;font-family:sans-serif;padding:40px'><h2>Đã lưu Cookie YouTube thành công & xóa Cache cũ!</h2><a href='/admin/cookie-ui' style='color:#38bdf8'>Quay lại</a></body></html>"
 
 
 @router.get("/admin/cache")

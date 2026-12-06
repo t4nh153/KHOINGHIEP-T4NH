@@ -21,6 +21,7 @@ try:
     from src.music_router import extract_music
     from src.supabase_service import SupabaseTutorService
     from src.utility_tools import (
+        get_football_scores,
         get_lottery_results,
         get_vietnam_news,
         get_weather_forecast,
@@ -29,6 +30,7 @@ except ModuleNotFoundError:
     from music_router import extract_music  # type: ignore
     from supabase_service import SupabaseTutorService  # type: ignore
     from utility_tools import (  # type: ignore
+        get_football_scores,
         get_lottery_results,
         get_vietnam_news,
         get_weather_forecast,
@@ -197,8 +199,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "doc_bao_tin_tuc",
         "description": (
-            "Đọc điểm tin báo chí mới nhất trong ngày từ VnExpress theo chuyên mục (Đặc biệt hỗ trợ tin Giáo dục & Tuyển sinh ĐH, "
-            "Khoa học, Công nghệ, Thời sự, Thế giới, Thể thao)."
+            "Đọc điểm tin báo chí mới nhất từ 5 tờ báo lớn Việt Nam (VnExpress, Tuổi Trẻ, Thanh Niên, Dân Trí, VietnamNet) "
+            "hoặc điểm báo tổng hợp đa nguồn theo chuyên mục (Giáo dục & Tuyển sinh, Khoa học, Công nghệ, Thời sự, Thế giới, Kinh doanh, Thể thao)."
         ),
         "inputSchema": {
             "type": "object",
@@ -215,16 +217,58 @@ MCP_TOOLS: list[dict[str, Any]] = [
                         "kinh_doanh",
                         "the_thao",
                     ],
-                    "description": "Chuyên mục báo cần đọc (mặc định: 'tin_moi', tin thi cử/học đường chọn 'giao_duc')",
+                    "description": "Chuyên mục báo cần đọc (mặc định: 'tin_moi')",
                     "default": "tin_moi",
+                },
+                "nguon_bao": {
+                    "type": "string",
+                    "enum": [
+                        "tong_hop",
+                        "vnexpress",
+                        "tuoitre",
+                        "thanhnien",
+                        "dantri",
+                        "vietnamnet",
+                    ],
+                    "description": "Tờ báo muốn đọc (chọn 'tong_hop' để điểm tin kết hợp nhiều báo lớn)",
+                    "default": "tong_hop",
                 },
                 "so_luong": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 8,
-                    "description": "Số lượng bản tin muốn điểm qua (mặc định: 4)",
-                    "default": 4,
+                    "description": "Số lượng bản tin muốn điểm qua (mặc định: 5)",
+                    "default": 5,
                 },
+            },
+        },
+    },
+    {
+        "name": "tra_cuu_bong_da",
+        "description": (
+            "Tra cứu tỷ số bóng đá TRỰC TIẾP đang diễn ra (Live), kết quả các trận bóng đá quốc tế vừa đá gần đây (kèm cầu thủ ghi bàn) "
+            "và lịch thi đấu sắp tới của Ngoại hạng Anh, Cúp C1 Champions League, Cúp C2, La Liga, Serie A, Bundesliga, Ligue 1, Quốc tế và Việt Nam."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "giai_dau": {
+                    "type": "string",
+                    "enum": [
+                        "tong_hop",
+                        "ngoai_hang_anh",
+                        "cup_c1",
+                        "cup_c2",
+                        "la_liga",
+                        "serie_a",
+                        "bundesliga",
+                        "ligue_1",
+                        "quoc_te",
+                        "viet_nam",
+                    ],
+                    "description": "Giải đấu cần tra cứu (mặc định: 'tong_hop' lấy tất cả giải lớn Châu Âu)",
+                    "default": "tong_hop",
+                }
             },
         },
     },
@@ -260,8 +304,13 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
     if name == "doc_bao_tin_tuc":
         res = get_vietnam_news(
             category=str(args.get("chu_de") or "tin_moi"),
-            limit=int(args.get("so_luong") or 4),
+            source=str(args.get("nguon_bao") or "tong_hop"),
+            limit=int(args.get("so_luong") or 5),
         )
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "tra_cuu_bong_da":
+        res = get_football_scores(str(args.get("giai_dau") or "tong_hop"))
         return json.dumps(res, ensure_ascii=False)
 
     if name == "tra_cuu_xo_so":
