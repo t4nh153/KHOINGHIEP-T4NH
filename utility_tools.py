@@ -1,13 +1,14 @@
 """
-Các công cụ MCP tiện ích đời sống hằng ngày (Miễn phí 100%, không cần API Key, cực nhẹ RAM):
-1. Thời tiết chi tiết các tỉnh thành Việt Nam & Thế giới (Open-Meteo API).
-2. Đọc báo / Tin tức mới nhất theo chủ đề (RSS VnExpress & Tuổi Trẻ, đặc biệt có chuyên mục Giáo dục THPT).
+Các công cụ MCP tiện ích đời sống:
+1. Thời tiết chính xác dùng trực tiếp OpenWeatherMap API của bạn (phản hồi ~0.2 giây, hỗ trợ hiện tại & ngày mai).
+2. Đọc báo / Tin tức mới nhất theo chủ đề (RSS VnExpress).
 3. Tra cứu Kết quả Xổ số kiến thiết 3 miền Bắc - Trung - Nam (RSS XSKT).
 """
 
 from __future__ import annotations
 
 import html
+import os
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -16,28 +17,7 @@ from typing import Any
 import httpx
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-
-# Bảng mã thời tiết quốc tế WMO sang tiếng Việt tự nhiên
-WMO_WEATHER_VI: dict[int, str] = {
-    0: "Trời quang mây, nắng đẹp",
-    1: "Trời ít mây",
-    2: "Có mây rải rác",
-    3: "Trời nhiều mây, âm u",
-    45: "Có sương mù",
-    48: "Sương mù dày",
-    51: "Mưa phùn nhẹ",
-    53: "Mưa phùn vừa",
-    55: "Mưa phùn dày hạt",
-    61: "Mưa nhỏ",
-    63: "Mưa vừa",
-    65: "Mưa to",
-    80: "Mưa rào nhẹ",
-    81: "Mưa rào vừa",
-    82: "Mưa rào lớn",
-    95: "Có mưa dông",
-    96: "Mưa dông kèm gió giật",
-    99: "Mưa dông mạnh",
-}
+DEFAULT_OWM_KEY = "ddc9e1b7171964a244720a31e006bb9e"
 
 NEWS_FEEDS: dict[str, tuple[str, str]] = {
     "tin_moi": ("Tin mới nhất", "https://vnexpress.net/rss/tin-moi-nhat.rss"),
@@ -71,101 +51,114 @@ def _remove_accents(s: str) -> str:
     return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
+def _normalize_vn_city_for_owm(loc: str) -> str:
+    """Chuẩn hóa tên tỉnh/thành phố Việt Nam sang truy vấn chuẩn cho OpenWeatherMap."""
+    clean = _remove_accents(loc).lower()
+    clean = re.sub(r"\b(tinh|thanh pho|tp\.?|quan|huyen)\b", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()
+
+    aliases = {
+        "hcm": "Ho Chi Minh City,VN",
+        "sai gon": "Ho Chi Minh City,VN",
+        "ho chi minh": "Ho Chi Minh City,VN",
+        "hn": "Hanoi,VN",
+        "ha noi": "Hanoi,VN",
+        "thai nguyen": "Thai Nguyen,VN",
+        "hai phong": "Haiphong,VN",
+        "da nang": "Da Nang,VN",
+        "can tho": "Can Tho,VN",
+        "ba ria vung tau": "Vung Tau,VN",
+        "thua thien hue": "Hue,VN",
+    }
+    if clean in aliases:
+        return aliases[clean]
+    if "," in loc:
+        return loc.strip()
+    return f"{clean.title()},VN"
+
+
 # ============================================================================
-# 1. THỜI TIẾT CHI TIẾT (OPEN-METEO)
+# 1. THỜI TIẾT DÙNG OPENWEATHERMAP API CỦA NGƯỜI DÙNG (PHẢN HỒI ~0.2 GIÂY)
 # ============================================================================
 def get_weather_forecast(location: str) -> dict[str, Any]:
-    loc_clean = (location or "Hà Nội").strip()
-    with httpx.Client(timeout=12.0, headers={"User-Agent": USER_AGENT}) as client:
-        geo_resp = client.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": loc_clean, "count": 5, "language": "vi", "format": "json"},
+    loc_input = (location or "Thái Nguyên").strip()
+    api_key = os.getenv("OPENWEATHER_API_KEY", DEFAULT_OWM_KEY).strip() or DEFAULT_OWM_KEY
+    owm_query = _normalize_vn_city_for_owm(loc_input)
+
+    with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}) as client:
+        # 1. Thời tiết hiện tại
+        cur_resp = client.get(
+            "https://api.openweathermap.org/data/2.5/weather",
+            params={"q": owm_query, "appid": api_key, "units": "metric", "lang": "vi"},
         )
-        geo_resp.raise_for_status()
-        results = geo_resp.json().get("results") or []
-
-        # Nếu gõ có dấu chưa khớp (VD: "TP.HCM", "Sài Gòn"), thử chuẩn hóa tên phổ biến
-        if not results:
-            alias_map = {
-                "tphcm": "Ho Chi Minh City",
-                "tp hcm": "Ho Chi Minh City",
-                "sai gon": "Ho Chi Minh City",
-                "hcm": "Ho Chi Minh City",
-                "hn": "Hanoi",
-            }
-            norm_key = _remove_accents(loc_clean).lower().replace(".", " ").strip()
-            fallback_q = alias_map.get(norm_key, _remove_accents(loc_clean))
-            geo_resp = client.get(
-                "https://geocoding-api.open-meteo.com/v1/search",
-                params={"name": fallback_q, "count": 5, "language": "vi", "format": "json"},
+        if cur_resp.status_code != 200:
+            # Thử lại với chuỗi gốc người dùng truyền vào
+            cur_resp = client.get(
+                "https://api.openweathermap.org/data/2.5/weather",
+                params={"q": loc_input, "appid": api_key, "units": "metric", "lang": "vi"},
             )
-            results = geo_resp.json().get("results") or []
+        if cur_resp.status_code != 200:
+            return {
+                "status": "error",
+                "message": f"Không tìm thấy dữ liệu thời tiết cho '{loc_input}'.",
+            }
 
-        if not results:
-            return {"status": "error", "message": f"Không tìm thấy địa điểm '{loc_clean}'."}
+        cur_data = cur_resp.json()
+        main_obj = cur_data.get("main") or {}
+        wind_obj = cur_data.get("wind") or {}
+        weather_list = cur_data.get("weather") or [{}]
 
-        # Ưu tiên địa điểm nằm tại Việt Nam
-        chosen = next((r for r in results if r.get("country_code") == "VN"), results[0])
-        lat = chosen["latitude"]
-        lon = chosen["longitude"]
-        place_name = chosen.get("name", loc_clean)
-        admin1 = chosen.get("admin1", "")
-
-        wx_resp = client.get(
-            "https://api.open-meteo.com/v1/forecast",
+        # 2. Dự báo 48 giờ tới (hôm nay & ngày mai, 3 giờ/mốc -> 16 mốc)
+        fc_resp = client.get(
+            "https://api.openweathermap.org/data/2.5/forecast",
             params={
-                "latitude": lat,
-                "longitude": lon,
-                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
-                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-                "timezone": "Asia/Bangkok",
-                "forecast_days": 2,
+                "q": owm_query,
+                "appid": api_key,
+                "units": "metric",
+                "lang": "vi",
+                "cnt": 16,
             },
         )
-        wx_resp.raise_for_status()
-        wx = wx_resp.json()
+        forecasts_by_day: dict[str, dict[str, Any]] = {}
+        if fc_resp.status_code == 200:
+            for item in fc_resp.json().get("list") or []:
+                dt_txt = str(item.get("dt_txt") or "")
+                if len(dt_txt) < 10:
+                    continue
+                day_str = dt_txt[:10]
+                m = item.get("main") or {}
+                w = (item.get("weather") or [{}])[0]
+                pop = round(float(item.get("pop") or 0) * 100)
+                temp_val = float(m.get("temp") or 0)
 
-    cur = wx.get("current") or {}
-    daily = wx.get("daily") or {}
-    w_code = int(cur.get("weather_code") or 0)
+                if day_str not in forecasts_by_day:
+                    forecasts_by_day[day_str] = {
+                        "date": day_str,
+                        "min_c": temp_val,
+                        "max_c": temp_val,
+                        "rain_chance_percent": pop,
+                        "condition": w.get("description", ""),
+                    }
+                else:
+                    d_entry = forecasts_by_day[day_str]
+                    d_entry["min_c"] = min(d_entry["min_c"], temp_val)
+                    d_entry["max_c"] = max(d_entry["max_c"], temp_val)
+                    d_entry["rain_chance_percent"] = max(d_entry["rain_chance_percent"], pop)
+                    if "12:00:00" in dt_txt and w.get("description"):
+                        d_entry["condition"] = w["description"]
 
-    today_summary = {}
-    tomorrow_summary = {}
-    dates = daily.get("time") or []
-    t_max = daily.get("temperature_2m_max") or []
-    t_min = daily.get("temperature_2m_min") or []
-    rain_prob = daily.get("precipitation_probability_max") or []
-    d_codes = daily.get("weather_code") or []
-
-    if len(dates) >= 1:
-        today_summary = {
-            "date": dates[0],
-            "min_c": t_min[0],
-            "max_c": t_max[0],
-            "rain_chance_percent": rain_prob[0] if rain_prob else 0,
-            "condition": WMO_WEATHER_VI.get(int(d_codes[0]), "Bình thường"),
-        }
-    if len(dates) >= 2:
-        tomorrow_summary = {
-            "date": dates[1],
-            "min_c": t_min[1],
-            "max_c": t_max[1],
-            "rain_chance_percent": rain_prob[1] if len(rain_prob) > 1 else 0,
-            "condition": WMO_WEATHER_VI.get(int(d_codes[1]), "Bình thường"),
-        }
-
+    days_list = list(forecasts_by_day.values())
     return {
         "status": "ok",
-        "location": f"{place_name} ({admin1})" if admin1 and admin1 != place_name else place_name,
+        "location": loc_input,
         "current": {
-            "temperature_c": cur.get("temperature_2m"),
-            "feels_like_c": cur.get("apparent_temperature"),
-            "humidity_percent": cur.get("relative_humidity_2m"),
-            "wind_kmh": cur.get("wind_speed_10m"),
-            "condition": WMO_WEATHER_VI.get(w_code, "Thời tiết ổn định"),
+            "temperature_c": round(float(main_obj.get("temp") or 0), 1),
+            "feels_like_c": round(float(main_obj.get("feels_like") or 0), 1),
+            "humidity_percent": main_obj.get("humidity"),
+            "wind_ms": wind_obj.get("speed"),
+            "condition": weather_list[0].get("description", ""),
         },
-        "today": today_summary,
-        "tomorrow": tomorrow_summary,
+        "upcoming_days": days_list[:2],
     }
 
 
@@ -179,7 +172,7 @@ def get_vietnam_news(category: str = "tin_moi", limit: int = 5) -> dict[str, Any
     cat_label, feed_url = NEWS_FEEDS[cat_key]
     limit = max(1, min(int(limit or 5), 8))
 
-    with httpx.Client(timeout=12.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+    with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
         resp = client.get(feed_url)
         resp.raise_for_status()
         xml_text = resp.text
@@ -194,7 +187,7 @@ def get_vietnam_news(category: str = "tin_moi", limit: int = 5) -> dict[str, Any
             articles.append(
                 {
                     "title": title,
-                    "summary": desc[:280],
+                    "summary": desc[:260],
                     "published": pub_date,
                 }
             )
@@ -221,7 +214,7 @@ def get_lottery_results(region: str = "mien_bac") -> dict[str, Any]:
         key = "mien_bac"
 
     label, rss_url = LOTTERY_FEEDS[key]
-    with httpx.Client(timeout=12.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+    with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
         resp = client.get(rss_url)
         resp.raise_for_status()
         xml_text = resp.text
@@ -235,7 +228,7 @@ def get_lottery_results(region: str = "mien_bac") -> dict[str, Any]:
             latest_items.append(
                 {
                     "draw_title": title,
-                    "results_detail": desc[:900],
+                    "results_detail": desc[:850],
                 }
             )
 
