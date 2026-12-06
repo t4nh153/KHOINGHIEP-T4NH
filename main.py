@@ -15,8 +15,12 @@ from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from fastapi import FastAPI
 
-from src.mcp_ws_bridge import BRIDGE_STATUS, run_mcp_bridge_forever
-from src.music_router import get_cache_size, router as music_router
+try:
+    from src.mcp_ws_bridge import BRIDGE_STATUS, run_mcp_bridge_forever
+    from src.music_router import get_cache_size, router as music_router
+except ModuleNotFoundError:
+    from mcp_ws_bridge import BRIDGE_STATUS, run_mcp_bridge_forever  # type: ignore
+    from music_router import get_cache_size, router as music_router  # type: ignore
 
 load_dotenv()
 
