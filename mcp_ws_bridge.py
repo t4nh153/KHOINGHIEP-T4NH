@@ -178,24 +178,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "tim_nhac_thu_gian",
-        "description": (
-            "Tìm kiếm bài hát hoặc nhạc Lofi thư giãn giữa giờ học (Pomodoro), nạp sẵn vào bộ nhớ đệm tốc độ cao "
-            "và trả về tên bài hát chuẩn cùng link stream âm thanh. Sau khi gọi công cụ này, nếu thiết bị phần cứng có "
-            "công cụ phát nhạc nội bộ (như self.music.play_song), hãy gọi tiếp công cụ của mạch để phát ra loa!"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "song_query": {
-                    "type": "string",
-                    "description": "Tên bài hát hoặc thể loại nhạc cần mở (ví dụ: 'lofi chill học bài', 'Nơi này có anh')",
-                }
-            },
-            "required": ["song_query"],
-        },
-    },
-    {
         "name": "xem_thoi_tiet",
         "description": (
             "Xem thời tiết hiện tại và dự báo hôm nay, ngày mai (nhiệt độ, độ ẩm, khả năng mưa, tốc độ gió) "

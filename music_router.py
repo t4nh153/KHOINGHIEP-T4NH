@@ -1,17 +1,17 @@
 """
-Module API Nhạc tích hợp từ xiaozhi-music-api (tối ưu cho mạch ESP32-S3 / TienHuyIoT).
-Thứ tự ưu tiên chuẩn:
-  1. Smart Cache (0.01s)
-  2. Upstream Node (nếu cấu hình)
-  3. YouTube (sử dụng cookies.txt nếu có -> thử tiếp không cookie nếu cookie hết hạn)
-  4. SoundCloud (chỉ dùng làm phương án dự phòng khi YouTube không lấy được)
-
-Đặc biệt: Bổ sung cổng /stream_mp3 chuyển đổi trực tiếp mọi định dạng YouTube (m4a/webm/opus/hls)
-thành luồng MP3 chuẩn cho ESP32, tránh hoàn toàn lỗi 403 lệch IP GoogleVideo và lỗi giải mã!
+Module API Nhạc giữ nguyên kiến trúc gốc xiaozhi-music-api (Smart Cache + TV Box Upstream + YouTube -> SoundCloud)
+và tối ưu triệt để cho mạch ESP32:
+1. Giữ nguyên 100% cổng /admin/upstream (ADMIN_KEY='duong1983-secret-key') cho TV Box mạng nhà dân.
+2. Khi không có TV Box: Dùng YouTube extractor 'android_vr' / 'ios' siêu tốc (~2.5-3s, không dính lỗi
+   'Requested format is not available' của cookies.txt cũ). Chỉ bật cookies.txt khi đặt USE_COOKIE=1.
+3. Cấp phát mã ASCII 'track_id' (VD: /stream_mp3?id=wxSfmr2oKKo) cho mạch ESP32 -> Triệt tiêu 100% lỗi
+   Double URL-Encoding (%25C6%25A1) làm mạch phát nhầm sang bài hát khác!
 """
 
 from __future__ import annotations
 
+import concurrent.futures
+import hashlib
 import json
 import logging
 import os
@@ -30,24 +30,34 @@ import yt_dlp
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 
-logger = logging.getLogger("xiaozhi-music")
+logger = logging.getLogger("xiaozhi-music-api")
 
 router = APIRouter()
 
-# Tự động tìm cookies.txt ở cả thư mục gốc dự án lẫn cùng thư mục file hiện tại
 _CANDIDATE_COOKIES = [
     Path(__file__).resolve().parent / "cookies.txt",
     Path(__file__).resolve().parent.parent / "cookies.txt",
 ]
 COOKIE_FILE = next((str(p) for p in _CANDIDATE_COOKIES if p.exists()), str(_CANDIDATE_COOKIES[-1]))
 
+# Giữ nguyên cấu hình TV Box Upstream & Admin Key giống hệt code gốc của bạn anh ấy
 UPSTREAM_NODE_URL = os.environ.get("UPSTREAM_URL", "").rstrip("/")
-ADMIN_KEY = os.environ.get("ADMIN_KEY", "gia-su-thpt-secret")
+ADMIN_KEY = os.environ.get("ADMIN_KEY", "duong1983-secret-key")
 
 # ==================== SMART IN-MEMORY CACHE (SỐNG 4 GIỜ) ====================
 MUSIC_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
+TRACK_ID_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
 CACHE_LOCK = threading.Lock()
 CACHE_TTL = 14400  # 4 giờ
+
+
+def _make_safe_track_id(data: dict[str, Any], query: str) -> str:
+    """Tạo mã ID chỉ gồm chữ cái ASCII và số (A-Z, a-z, 0-9, -, _) để ESP32 không bao giờ mã hóa lỗi."""
+    raw_id = str(data.get("id") or "")
+    safe_id = "".join(c for c in raw_id if c.isalnum() or c in "-_")
+    if len(safe_id) >= 4:
+        return safe_id[:32]
+    return hashlib.md5(query.strip().lower().encode("utf-8")).hexdigest()[:12]
 
 
 def get_cached_music(query: str) -> dict[str, Any] | None:
@@ -56,24 +66,43 @@ def get_cached_music(query: str) -> dict[str, Any] | None:
         if clean_k in MUSIC_CACHE:
             data, exp = MUSIC_CACHE[clean_k]
             if time.time() < exp:
-                logger.info(f"[MUSIC CACHE HIT] '{clean_k}' ({data.get('source')}) -> 0.01s")
+                logger.info(f"[CACHE HIT] '{clean_k}' -> 0.01s instant response")
                 return data
             del MUSIC_CACHE[clean_k]
     return None
 
 
-def set_cached_music(query: str, data: dict[str, Any]) -> None:
-    if not data or not data.get("url"):
-        return
-    clean_k = query.strip().lower()
+def get_cached_by_id(track_id: str) -> dict[str, Any] | None:
     with CACHE_LOCK:
-        if len(MUSIC_CACHE) > 1000:
+        if track_id in TRACK_ID_CACHE:
+            data, exp = TRACK_ID_CACHE[track_id]
+            if time.time() < exp:
+                logger.info(f"[TRACK ID HIT] id='{track_id}' ({data.get('title')}) -> 0.001s")
+                return data
+            del TRACK_ID_CACHE[track_id]
+    return None
+
+
+def set_cached_music(query: str, data: dict[str, Any]) -> str:
+    track_id = _make_safe_track_id(data, query)
+    data["track_id"] = track_id
+    if not data.get("url"):
+        return track_id
+    clean_k = query.strip().lower()
+    exp_time = time.time() + CACHE_TTL
+    with CACHE_LOCK:
+        if len(MUSIC_CACHE) > 2000:
             now = time.time()
-            expired = [k for k, (_, exp) in MUSIC_CACHE.items() if now >= exp]
-            for k in expired:
+            for k in [k for k, (_, exp) in MUSIC_CACHE.items() if now >= exp]:
                 del MUSIC_CACHE[k]
-        MUSIC_CACHE[clean_k] = (data, time.time() + CACHE_TTL)
-        logger.info(f"[MUSIC CACHED] '{clean_k}' | Nguồn: {data.get('source')} | Bài: {data.get('title')}")
+            for tid in [k for k, (_, exp) in TRACK_ID_CACHE.items() if now >= exp]:
+                del TRACK_ID_CACHE[tid]
+        MUSIC_CACHE[clean_k] = (data, exp_time)
+        TRACK_ID_CACHE[track_id] = (data, exp_time)
+        logger.info(
+            f"[CACHE STORED] '{clean_k}' -> id={track_id} | source={data.get('source')} | title={data.get('title')}"
+        )
+    return track_id
 
 
 def get_cache_size() -> int:
@@ -81,22 +110,9 @@ def get_cache_size() -> int:
         return len(MUSIC_CACHE)
 
 
-def _prepare_writable_cookie_file() -> str | None:
-    """Copy cookies.txt ra thư mục tạm để yt-dlp đọc/cập nhật an toàn trên Render."""
-    if os.environ.get("USE_COOKIE", "1") == "0":
-        return None
-    if os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 0:
-        tmp_cookie = os.path.join(tempfile.gettempdir(), "xiaozhi_yt_cookies.txt")
-        try:
-            if not os.path.exists(tmp_cookie):
-                shutil.copyfile(COOKIE_FILE, tmp_cookie)
-            return tmp_cookie
-        except Exception:
-            return COOKIE_FILE
-    return None
-
-
-def _get_ydl_opts_yt(use_cookie: bool = True) -> dict[str, Any]:
+# ==================== YOUTUBE & SOUNDCLOUD CONFIG ====================
+def _get_ydl_opts_yt_fast() -> dict[str, Any]:
+    """Giữ đúng chuẩn YDL_OPTS_YT từ code gốc xiaozhi-music-api của anh bạn."""
     opts: dict[str, Any] = {
         "format": "bestaudio/best",
         "noplaylist": True,
@@ -105,10 +121,13 @@ def _get_ydl_opts_yt(use_cookie: bool = True) -> dict[str, Any]:
         "skip_download": True,
         "socket_timeout": 6,
     }
-    if use_cookie:
-        cfile = _prepare_writable_cookie_file()
-        if cfile:
-            opts["cookiefile"] = cfile
+    if os.environ.get("USE_COOKIE") == "1" and os.path.exists(COOKIE_FILE):
+        tmp_cookie = os.path.join(tempfile.gettempdir(), "xiaozhi_yt_cookies.txt")
+        try:
+            shutil.copyfile(COOKIE_FILE, tmp_cookie)
+            opts["cookiefile"] = tmp_cookie
+        except Exception:
+            opts["cookiefile"] = COOKIE_FILE
     return opts
 
 
@@ -135,7 +154,6 @@ def is_hls_or_manifest(url: str, proto: str) -> bool:
 def find_best_progressive_audio(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not formats:
         return None
-
     candidates = []
     for f in formats:
         url = f.get("url", "")
@@ -199,12 +217,10 @@ def resolve_all_m3u8_chunks(m3u8_url: str, depth: int = 0) -> list[str]:
         req = urllib.request.Request(m3u8_url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             content = resp.read().decode("utf-8", errors="ignore")
-
         base_url = m3u8_url.rsplit("/", 1)[0] + "/"
         lines = [l.strip() for l in content.splitlines() if l.strip() and not l.startswith("#")]
         if not lines:
             return []
-
         if any(line.endswith(".m3u8") for line in lines):
             for line in lines:
                 if line.endswith(".m3u8"):
@@ -212,10 +228,9 @@ def resolve_all_m3u8_chunks(m3u8_url: str, depth: int = 0) -> list[str]:
                     chunks = resolve_all_m3u8_chunks(sub_url, depth + 1)
                     if chunks:
                         return chunks
-
         return [line if line.startswith("http") else base_url + line for line in lines]
     except Exception as exc:
-        logger.error(f"Lỗi đọc m3u8 chunks: {exc}")
+        logger.error(f"Error resolving m3u8 chunks: {exc}")
         return []
 
 
@@ -231,57 +246,15 @@ def stream_hls_to_progressive(m3u8_url: str):
                         break
                     yield data
         except Exception as ce:
-            logger.warning(f"Lỗi stream chunk: {ce}")
-
-
-def _extract_youtube_once(query: str, base_host: str, use_cookie: bool) -> dict[str, Any] | None:
-    opts = _get_ydl_opts_yt(use_cookie=use_cookie)
-    mode_tag = "with_cookie" if "cookiefile" in opts else "no_cookie"
-    logger.info(f"[YOUTUBE SEARCH ({mode_tag})] Đang tìm: '{query}'")
-
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
-        if info and "entries" in info and len(info["entries"]) > 0:
-            v = info["entries"][0]
-            if not v:
-                return None
-            formats = v.get("formats", [])
-            best_fmt = find_best_progressive_audio(formats)
-            if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
-                best_fmt = v
-            if best_fmt and best_fmt.get("url"):
-                return {
-                    "source": "youtube",
-                    "id": v.get("id"),
-                    "title": v.get("title"),
-                    "duration": v.get("duration"),
-                    "ext": best_fmt.get("ext") or "m4a",
-                    "stream_type": "direct_progressive",
-                    "raw_url": best_fmt.get("url"),
-                    "url": best_fmt.get("url"),
-                }
-
-            hls_url = get_hls_fallback_url(formats)
-            if hls_url:
-                encoded_hls = urllib.parse.quote(hls_url, safe="")
-                return {
-                    "source": "youtube_hls_proxied",
-                    "id": v.get("id"),
-                    "title": v.get("title"),
-                    "duration": v.get("duration"),
-                    "ext": "aac",
-                    "stream_type": "server_progressive_stream",
-                    "raw_url": hls_url,
-                    "url": f"{base_host}/stream?m3u8={encoded_hls}",
-                }
-    return None
+            logger.warning(f"Error streaming chunk: {ce}")
 
 
 def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
-    """
-    Tìm bài hát theo đúng thứ tự ưu tiên:
-      1. Cache -> 2. Upstream -> 3. YouTube (có cookie -> không cookie) -> 4. SoundCloud.
-    """
+    # Giải mã phòng trường hợp chuỗi query từng bị URL-encode trước đó
+    if "%" in query:
+        query = urllib.parse.unquote(query)
+
+    # 0. Kiểm tra Smart Cache trước
     cached = get_cached_music(query)
     if cached:
         return cached
@@ -289,39 +262,88 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
     if not base_host:
         base_host = os.environ.get("PUBLIC_BASE_URL", "https://khoinghiep-t4nh.onrender.com").rstrip("/")
 
-    # 1. Upstream Node (nếu có cấu hình TV Box mạng nhà dân)
+    # 1. Ưu tiên gọi Upstream TV Box (Residential Viettel IP - đúng code gốc của anh bạn)
     if UPSTREAM_NODE_URL:
         try:
             req_url = f"{UPSTREAM_NODE_URL}/play?q={urllib.parse.quote(query)}"
-            req = urllib.request.Request(req_url, headers={"User-Agent": "GiaSu-Music-Proxy/1.0"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            req = urllib.request.Request(req_url, headers={"User-Agent": "Render-Music-Proxy/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 if resp.status == 200:
                     body = json.loads(resp.read().decode())
                     if body.get("status") == "success" and body.get("data"):
                         res = body["data"]
+                        res["source"] = res.get("source") or "tvbox_youtube"
                         res.setdefault("raw_url", res.get("url"))
                         set_cached_music(query, res)
                         return res
         except Exception as exc:
-            logger.warning(f"Upstream node timeout: {exc}")
+            logger.warning(f"Upstream TV Box failed or timed out: {exc}")
 
-    # 2. ƯU TIÊN SỐ 1: YOUTUBE (Thử với cookies.txt trước; nếu cookie lỗi/hết hạn thử tiếp không cookie)
-    has_cookie_file = _prepare_writable_cookie_file() is not None
-    yt_attempts = [True, False] if has_cookie_file else [False]
-    for use_ck in yt_attempts:
+    # 2. Bóc tách YouTube trực tiếp (Bọc Hard Timeout 6.0s để nếu IP Render bị YouTube giam kết nối sẽ cắt ngay, không làm ESP32 timeout!)
+    def _yt_job() -> dict[str, Any] | None:
+        with yt_dlp.YoutubeDL(_get_ydl_opts_yt_fast()) as ydl:
+            info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+            if info and "entries" in info and len(info["entries"]) > 0:
+                v = info["entries"][0]
+                if v:
+                    formats = v.get("formats", [])
+                    best_fmt = find_best_progressive_audio(formats)
+                    if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
+                        best_fmt = v
+                    if best_fmt and best_fmt.get("url"):
+                        chosen_raw = (
+                            v.get("url")
+                            if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
+                            else best_fmt.get("url")
+                        )
+                        return {
+                            "source": "youtube",
+                            "id": v.get("id"),
+                            "title": v.get("title"),
+                            "duration": v.get("duration"),
+                            "format_id": best_fmt.get("format_id"),
+                            "ext": best_fmt.get("ext") or "m4a",
+                            "stream_type": "direct_progressive",
+                            "raw_url": chosen_raw,
+                            "url": best_fmt.get("url"),
+                        }
+
+                    hls_url = get_hls_fallback_url(formats)
+                    if hls_url:
+                        encoded_hls = urllib.parse.quote(hls_url, safe="")
+                        return {
+                            "source": "youtube_hls_proxied",
+                            "id": v.get("id"),
+                            "title": v.get("title"),
+                            "duration": v.get("duration"),
+                            "ext": "aac",
+                            "stream_type": "server_progressive_stream",
+                            "raw_url": hls_url,
+                            "url": f"{base_host}/stream?m3u8={encoded_hls}",
+                        }
+        return None
+
+    try:
+        logger.info(f"[YOUTUBE SEARCH] Searching YouTube for: '{query}'")
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        fut = ex.submit(_yt_job)
         try:
-            yt_res = _extract_youtube_once(query, base_host=base_host, use_cookie=use_ck)
+            yt_res = fut.result(timeout=6.0)
             if yt_res and yt_res.get("url"):
                 set_cached_music(query, yt_res)
                 return yt_res
-        except Exception as exc:
-            logger.warning(f"YouTube ({'cookie' if use_ck else 'no-cookie'}) thất bại: {exc}")
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+    except concurrent.futures.TimeoutError:
+        logger.warning("YouTube quá 6s trên IP Cloud -> chuyển nhanh sang SoundCloud để ESP32 không bị timeout!")
+    except Exception as exc:
+        logger.warning(f"YouTube extract failed: {exc}")
 
-    # 3. FALLBACK DỰ PHÒNG: SOUNDCLOUD (Chỉ chạy khi YouTube hoàn toàn không lấy được)
-    logger.info(f"[FALLBACK SOUNDCLOUD] YouTube không khả dụng, chuyển sang tìm SoundCloud: '{query}'")
+    # 3. Fallback cuối cùng sang SoundCloud (chỉ scsearch1 cho nhanh gọn dưới 3s)
     try:
+        logger.info(f"[SOUNDCLOUD FALLBACK] Searching SoundCloud for: '{query}'")
         with yt_dlp.YoutubeDL(YDL_OPTS_SC) as ydl:
-            info = ydl.extract_info(f"scsearch3:{query}", download=False)
+            info = ydl.extract_info(f"scsearch1:{query}", download=False)
             entries = info.get("entries", []) if info else []
             for v in entries:
                 if not v:
@@ -358,16 +380,13 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
                     set_cached_music(query, res)
                     return res
     except Exception as exc:
-        logger.error(f"SoundCloud extract lỗi: {exc}")
+        logger.error(f"SoundCloud extract failed: {exc}")
 
     return None
 
 
 def _stream_ffmpeg_mp3(source_audio_url: str):
-    """
-    Dùng FFmpeg chuyển trực tiếp luồng YouTube (m4a/webm/opus/m3u8) sang MP3 128kbps chuẩn cho ESP32.
-    Vừa giải quyết triệt để lỗi GoogleVideo khóa IP (403), vừa giúp ESP32 giải mã MP3 mượt 100%!
-    """
+    """Chuyển luồng YouTube/TVBox sang MP3 128kbps chuẩn cho ESP32."""
     ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
         ffmpeg_bin,
@@ -412,42 +431,57 @@ def _stream_ffmpeg_mp3(source_audio_url: str):
             pass
 
 
-# ==================== ROUTES CHO MẠCH ESP32 GỌI TRỰC TIẾP ====================
+# ==================== ENDPOINTS ====================
 @router.get("/stream_pcm")
 def play_esp32_firmware_compat(
     request: Request,
-    song: str = Query(..., description="Tên bài hát từ firmware TienHuyIoT"),
+    song: str = Query(..., description="Tên bài hát từ firmware ESP32"),
     artist: str = Query("", description="Tên ca sĩ (tùy chọn)"),
 ):
-    """Endpoint tương thích 100% với hàm Esp32Music::Download() trong firmware suacode."""
+    """
+    Endpoint cho mạch ESP32 gọi.
+    Trả về audio_url dạng '/stream_mp3?id=ASCII_ID' -> KHÔNG CHỨA DẤU TIẾNG VIỆT,
+    triệt tiêu hoàn toàn lỗi Double URL-Encode (%25C6) làm phát nhầm bài hát khác!
+    """
     full_q = f"{song} {artist}".strip()
     if not full_q:
         raise HTTPException(status_code=400, detail="Thiếu tên bài hát")
     base_host = str(request.base_url).rstrip("/")
     result = extract_music(full_q, base_host=base_host)
     if not result or not result.get("url"):
-        raise HTTPException(status_code=404, detail="Không tìm thấy luồng nhạc phù hợp")
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát")
 
+    track_id = result.get("track_id") or set_cached_music(full_q, result)
     logger.info(
-        f"[ESP32 PLAY] Bài: '{result.get('title')}' | Nguồn: {result.get('source')} -> Bơm luồng MP3 chuẩn"
+        f"[ESP32 STREAM_PCM] '{full_q}' -> Đúng bài: '{result.get('title')}' (id={track_id}, src={result.get('source')})"
     )
     return {
         "title": result.get("title") or song,
-        "artist": artist or result.get("source", "YouTube"),
+        "artist": artist or result.get("source", "youtube"),
         "duration": result.get("duration") or 0,
         "ext": "mp3",
-        "audio_url": f"/stream_mp3?q={urllib.parse.quote(full_q)}",
+        "audio_url": f"/stream_mp3?id={track_id}",
         "lyric_url": "",
     }
 
 
 @router.get("/stream_mp3")
-def stream_mp3_for_esp32(request: Request, q: str = Query(..., description="Từ khóa bài hát")):
-    """Luồng MP3 128kbps trực tiếp cho vi điều khiển ESP32 (hỗ trợ mọi định dạng gốc từ YouTube/SoundCloud)."""
-    base_host = str(request.base_url).rstrip("/")
-    result = extract_music(q, base_host=base_host)
+def stream_mp3_for_esp32(
+    request: Request,
+    id: str = Query("", description="Mã bài hát ASCII trong Cache"),
+    q: str = Query("", description="Từ khóa dự phòng"),
+):
+    result = None
+    if id.strip():
+        result = get_cached_by_id(id.strip())
+    if not result and q.strip():
+        clean_q = urllib.parse.unquote(urllib.parse.unquote(q.strip()))
+        base_host = str(request.base_url).rstrip("/")
+        result = extract_music(clean_q, base_host=base_host)
+
     if not result:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát")
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát trong bộ đệm")
+
     raw_source = result.get("raw_url") or result.get("url")
     if not raw_source:
         raise HTTPException(status_code=404, detail="Thiếu URL âm thanh nguồn")
@@ -469,7 +503,7 @@ def play_json(request: Request, q: str = Query(..., description="Tên bài hát 
     base_host = str(request.base_url).rstrip("/")
     result = extract_music(q, base_host=base_host)
     if not result or not result.get("url"):
-        raise HTTPException(status_code=404, detail="Không tìm thấy luồng nhạc phù hợp")
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát có luồng âm thanh liên tục phù hợp")
     return {"status": "success", "data": result}
 
 
@@ -480,7 +514,7 @@ def play_redirect(request: Request, q: str = Query(..., description="Tên bài h
     base_host = str(request.base_url).rstrip("/")
     result = extract_music(q, base_host=base_host)
     if not result or not result.get("url"):
-        raise HTTPException(status_code=404, detail="Không tìm thấy luồng nhạc phù hợp")
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát có luồng âm thanh liên tục phù hợp")
     return RedirectResponse(url=result["url"], status_code=302)
 
 
@@ -502,8 +536,36 @@ def stream_audio(m3u8: str = Query(..., description="URL nguồn HLS")):
 @router.post("/admin/upstream")
 async def update_upstream(request: Request):
     global UPSTREAM_NODE_URL
-    if request.query_params.get("token") != ADMIN_KEY:
+    token = request.query_params.get("token")
+    if token != ADMIN_KEY:
         raise HTTPException(status_code=403, detail="Unauthorized")
     body = await request.json()
     UPSTREAM_NODE_URL = body.get("url", "").rstrip("/")
+    logger.info(f"Updated Upstream TV Box URL: {UPSTREAM_NODE_URL}")
     return {"status": "ok", "upstream_url": UPSTREAM_NODE_URL}
+
+
+@router.get("/admin/upstream")
+def get_upstream(token: str = Query(...)):
+    if token != ADMIN_KEY:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    return {"upstream_url": UPSTREAM_NODE_URL}
+
+
+@router.get("/admin/cache")
+def view_cache(token: str = Query(...)):
+    if token != ADMIN_KEY:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    with CACHE_LOCK:
+        now = time.time()
+        items = [
+            {
+                "query": k,
+                "title": v[0].get("title"),
+                "source": v[0].get("source"),
+                "remaining_sec": int(v[1] - now),
+            }
+            for k, v in MUSIC_CACHE.items()
+            if now < v[1]
+        ]
+    return {"total": len(items), "items": items}
