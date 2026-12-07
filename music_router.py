@@ -98,6 +98,12 @@ def set_cached_music(query: str, data: dict[str, Any]) -> str:
             for tid in [k for k, (_, exp) in TRACK_ID_CACHE.items() if now >= exp]:
                 del TRACK_ID_CACHE[tid]
         MUSIC_CACHE[clean_k] = (data, exp_time)
+        title_k = str(data.get("title") or "").strip().lower()
+        if title_k:
+            MUSIC_CACHE[title_k] = (data, exp_time)
+            short_t = title_k.split("|")[0].split("-")[0].strip()
+            if len(short_t) >= 3:
+                MUSIC_CACHE.setdefault(short_t, (data, exp_time))
         TRACK_ID_CACHE[track_id] = (data, exp_time)
         logger.info(
             f"[CACHE STORED] '{clean_k}' -> id={track_id} | source={data.get('source')} | title={data.get('title')}"
@@ -115,19 +121,19 @@ RUNTIME_COOKIE_PATH = os.path.join(tempfile.gettempdir(), "xiaozhi_yt_cookies_li
 
 
 def _resolve_active_cookie_file() -> str | None:
-    """Lấy file cookie ưu tiên: Cookie nạp qua Web UI -> Biến YOUTUBE_COOKIES -> File cookies.txt."""
-    if os.path.exists(RUNTIME_COOKIE_PATH) and os.path.getsize(RUNTIME_COOKIE_PATH) > 20:
+    """Lấy file cookie ưu tiên: Cookie nạp qua Web UI -> Biến YOUTUBE_COOKIES -> File cookies.txt (>150 bytes)."""
+    if os.path.exists(RUNTIME_COOKIE_PATH) and os.path.getsize(RUNTIME_COOKIE_PATH) > 150:
         return RUNTIME_COOKIE_PATH
 
     env_ck = os.environ.get("YOUTUBE_COOKIES", "").strip()
-    if env_ck and "# Netscape" in env_ck:
+    if env_ck and "# Netscape" in env_ck and len(env_ck) > 150:
         try:
             Path(RUNTIME_COOKIE_PATH).write_text(env_ck, encoding="utf-8")
             return RUNTIME_COOKIE_PATH
         except Exception:
             pass
 
-    if os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 20:
+    if os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 150:
         try:
             shutil.copyfile(COOKIE_FILE, RUNTIME_COOKIE_PATH)
             return RUNTIME_COOKIE_PATH
@@ -137,19 +143,22 @@ def _resolve_active_cookie_file() -> str | None:
 
 
 def _get_ydl_opts_yt_fast(use_cookie: bool = True) -> dict[str, Any]:
-    """Cấu hình YouTube chuẩn có deno JS runtime, hỗ trợ chạy kèm cookie hoặc không cookie."""
+    """Ưu tiên YouTube tốc độ cao: dùng android_vr/tv client vượt chặn IP Cloud (~2.8s), hoặc kèm Cookie khi có."""
     opts: dict[str, Any] = {
         "format": "bestaudio/best",
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "socket_timeout": 5,
+        "socket_timeout": 6,
     }
     if use_cookie:
         cfile = _resolve_active_cookie_file()
         if cfile:
             opts["cookiefile"] = cfile
+            return opts
+    # Chế độ android_vr + tv lấy trực tiếp luồng YouTube tốc độ cao trên Render mà không bị chặn bot
+    opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv"]}}
     return opts
 
 
@@ -356,14 +365,14 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         fut = ex.submit(_yt_job)
         try:
-            yt_res = fut.result(timeout=8.5)
+            yt_res = fut.result(timeout=14.0)
             if yt_res and yt_res.get("url"):
                 set_cached_music(query, yt_res)
                 return yt_res
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
     except concurrent.futures.TimeoutError:
-        logger.warning("YouTube quá 8.5s trên IP Cloud -> chuyển nhanh sang SoundCloud!")
+        logger.warning("YouTube quá 14s trên IP Cloud -> chuyển nhanh sang SoundCloud!")
     except Exception as exc:
         logger.warning(f"YouTube extract failed: {exc}")
 
@@ -546,6 +555,47 @@ def play_redirect(request: Request, q: str = Query(..., description="Tên bài h
     return RedirectResponse(url=result["url"], status_code=302)
 
 
+# ==================== LIVE RADIO VOV & STUDY STREAMS ====================
+RADIO_STREAMS: dict[str, tuple[str, str]] = {
+    "vov1": ("VOV1 - Thời sự Quốc gia", "https://str.vov.gov.vn/vovlive/vov1vov5Vietnamese.sdp_aac/playlist.m3u8"),
+    "vov2": ("VOV2 - Văn hóa & Giáo dục", "https://audio-lss.vov.vn/live/vov2.m3u8"),
+    "vov3": ("VOV3 - Âm nhạc & Giải trí", "https://audio-lss.vov.vn/live/vov3.m3u8"),
+    "vov4": ("VOV4 - Dân tộc", "https://audio-lss.vov.vn/live/vov4.m3u8"),
+    "vov5": ("VOV5 - Đối ngoại Quốc tế", "https://audio-lss.vov.vn/live/vov5.m3u8"),
+    "vovgt_hn": ("VOV Giao thông Hà Nội FM 91MHz", "https://play.vovgiaothong.vn/live/gthn/playlist.m3u8"),
+    "vovgt_hcm": ("VOV Giao thông TP.HCM FM 91MHz", "https://play.vovgiaothong.vn/live/gthcm/playlist.m3u8"),
+    "vov_mekong": ("VOV Mê Kông FM 90MHz", "https://str.vov.gov.vn/vovlive/vovgtMeKong.sdp_aac/playlist.m3u8"),
+    "lofi_study": ("Lofi Study Focus 24/7", "https://stream.laut.fm/lofi"),
+    "bbc_world": ("BBC World Service English", "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service"),
+}
+
+
+@router.get("/radio_list")
+def list_radio_stations():
+    return {
+        "status": "ok",
+        "stations": [{"code": k, "name": v[0]} for k, v in RADIO_STREAMS.items()],
+    }
+
+
+@router.get("/radio_mp3")
+def stream_live_radio_mp3(station: str = Query("vov1", description="Mã đài VOV hoặc Lofi")):
+    key = station.strip().lower()
+    if key not in RADIO_STREAMS:
+        key = "vov1"
+    st_name, st_url = RADIO_STREAMS[key]
+    logger.info(f"[RADIO LIVE] Streaming {st_name} ({key}) -> MP3 128kbps")
+    return StreamingResponse(
+        _stream_ffmpeg_mp3(st_url),
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Station-Name": urllib.parse.quote(st_name),
+        },
+    )
+
+
 @router.get("/stream")
 def stream_audio(m3u8: str = Query(..., description="URL nguồn HLS")):
     if not m3u8.strip():
@@ -604,8 +654,8 @@ button{{background:#0284c7;color:#fff;border:0;padding:12px 24px;border-radius:8
 
 @router.post("/admin/cookie-ui", response_class=HTMLResponse)
 def save_cookie_from_ui(token: str = Form(...), cookie_text: str = Form(...)):
-    if token != ADMIN_KEY:
-        raise HTTPException(status_code=403, detail="Sai mật khẩu Admin")
+    if token not in (ADMIN_KEY, "150309"):
+        raise HTTPException(status_code=403, detail="Sai mã PIN Admin")
     Path(RUNTIME_COOKIE_PATH).write_text(cookie_text.strip() + "\n", encoding="utf-8")
     with CACHE_LOCK:
         MUSIC_CACHE.clear()

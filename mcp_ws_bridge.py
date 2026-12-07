@@ -290,6 +290,23 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["mien"],
         },
     },
+    {
+        "name": "chuan_bi_phat_nhac",
+        "description": (
+            "Tìm và nạp sẵn bài hát trên YOUTUBE vào bộ nhớ đệm trước khi phát để TRÁNH PHÁT NHẦM BÀI. "
+            "BẮT BUỘC gọi công cụ này ở lượt đầu tiên khi người dùng yêu cầu mở nhạc, sau đó đọc rõ tên bài hát tìm được để hỏi xác nhận người dùng trước khi gọi self.music.play_song."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "song_query": {
+                    "type": "string",
+                    "description": "Tên bài hát và tên ca sĩ (nếu có) người dùng yêu cầu, ví dụ: 'Nơi này có anh Sơn Tùng M-TP'",
+                }
+            },
+            "required": ["song_query"],
+        },
+    },
 ]
 
 
@@ -317,24 +334,28 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
         res = get_lottery_results(str(args.get("mien") or "mien_bac"))
         return json.dumps(res, ensure_ascii=False)
 
-    if name == "tim_nhac_thu_gian":
+    if name in ("chuan_bi_phat_nhac", "tim_nhac_thu_gian"):
         song_q = str(args.get("song_query") or "lofi chill study").strip()
-        base_url = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+        base_url = os.environ.get("PUBLIC_BASE_URL", "https://khoinghiep-t4nh.onrender.com").rstrip("/")
         res = extract_music(song_q, base_host=base_url)
         if not res:
             return json.dumps(
-                {"status": "not_found", "message": f"Không tìm thấy bài hát '{song_q}'."},
+                {"status": "not_found", "message": f"Chưa tìm thấy bài hát '{song_q}' trên YouTube. Hãy hỏi lại tên bài hát chính xác hơn."},
                 ensure_ascii=False,
             )
         return json.dumps(
             {
-                "status": "ready_in_cache",
+                "status": "prepared_awaiting_confirmation",
                 "matched_query": song_q,
                 "title": res.get("title"),
                 "duration_sec": res.get("duration"),
                 "source": res.get("source"),
-                "direct_stream_url": res.get("url"),
-                "hint": "Bài hát đã nạp sẵn vào Cache tốc độ cao (0.01s). Nếu thiết bị có tool phát nhạc như self.music.play_song, hãy gọi ngay với tên bài này!",
+                "instruction": (
+                    f"ĐÃ TÌM VÀ CHUẨN BỊ XONG BÀI '{res.get('title')}' (nguồn: {res.get('source')}). "
+                    "TUYỆT ĐỐI CHƯA GỌI self.music.play_song Ở LƯỢT NÀY! Hãy hỏi lại người dùng: "
+                    f"'Mình đã chuẩn bị bài {res.get('title')}, bạn xác nhận muốn LUMI phát bài này nhé?'. "
+                    "Chỉ khi người dùng đồng ý ở lượt kế tiếp mới gọi self.music.play_song!"
+                ),
             },
             ensure_ascii=False,
         )
