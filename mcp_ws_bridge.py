@@ -497,11 +497,11 @@ async def _handle_rpc_message(raw_msg: str) -> str | None:
     )
 
 
-async def run_mcp_bridge_forever(stop_event: asyncio.Event) -> None:
+async def run_mcp_bridge_forever(stop_event: asyncio.Event, endpoint_override: str | None = None) -> None:
     """Vòng lặp bất tử giữ kết nối WebSocket với Xiaozhi 24/24."""
     backoff = 2
     while not stop_event.is_set():
-        endpoint = os.getenv("MCP_ENDPOINT", "").strip()
+        endpoint = (endpoint_override or os.getenv("MCP_ENDPOINT", "")).strip()
         if not endpoint or "..." in endpoint:
             BRIDGE_STATUS["connected"] = False
             BRIDGE_STATUS["last_error"] = "Chưa cấu hình MCP_ENDPOINT hợp lệ"
