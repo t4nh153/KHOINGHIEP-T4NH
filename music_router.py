@@ -11,6 +11,7 @@ và tối ưu triệt để cho mạch ESP32:
 from __future__ import annotations
 
 import concurrent.futures
+import gc
 import hashlib
 import json
 import logging
@@ -91,12 +92,15 @@ def set_cached_music(query: str, data: dict[str, Any]) -> str:
     clean_k = query.strip().lower()
     exp_time = time.time() + CACHE_TTL
     with CACHE_LOCK:
-        if len(MUSIC_CACHE) > 2000:
+        if len(MUSIC_CACHE) > 120:
             now = time.time()
             for k in [k for k, (_, exp) in MUSIC_CACHE.items() if now >= exp]:
                 del MUSIC_CACHE[k]
             for tid in [k for k, (_, exp) in TRACK_ID_CACHE.items() if now >= exp]:
                 del TRACK_ID_CACHE[tid]
+            if len(MUSIC_CACHE) > 120:
+                MUSIC_CACHE.clear()
+                TRACK_ID_CACHE.clear()
         MUSIC_CACHE[clean_k] = (data, exp_time)
         title_k = str(data.get("title") or "").strip().lower()
         if title_k:
@@ -320,6 +324,10 @@ def stream_hls_to_progressive(m3u8_url: str):
 
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_EVENTS: dict[str, threading.Event] = {}
+# Giới hạn chỉ 1 tác vụ yt-dlp chạy cùng lúc để không bao giờ vượt 512MB RAM của Render Free
+_YTDLP_SEMAPHORE = threading.BoundedSemaphore(1)
+_FFMPEG_LOCK = threading.Lock()
+_ACTIVE_FFMPEG_PROCS: list[subprocess.Popen] = []
 
 
 def _fast_yt_metadata_search(query: str) -> dict[str, str] | None:
@@ -454,9 +462,8 @@ def fast_prepare_song(query: str, base_host: str = "") -> dict[str, Any] | None:
                         set_cached_music(clean_q, res)
                         if author:
                             set_cached_music(f"{title} {author}", res)
-                    else:
-                        extract_music(clean_q, base_host=base_host)
                 finally:
+                    gc.collect()
                     ev.set()
                     with _INFLIGHT_LOCK:
                         _INFLIGHT_EVENTS.pop(key_norm, None)
@@ -510,55 +517,62 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
         except Exception as exc:
             logger.warning(f"Upstream TV Box failed or timed out: {exc}")
 
-    # 2. ƯU TIÊN YOUTUBE SỐ 1 (Thử với Cookie + deno trước -> nếu cookie hết hạn thử tiếp không cookie + deno)
+    # 2. ƯU TIÊN YOUTUBE SỐ 1 (chạy tuần tự có khóa semaphore để tiết kiệm RAM trên Render Free 512MB)
     def _yt_job() -> dict[str, Any] | None:
-        has_ck = _resolve_active_cookie_file() is not None
-        modes = [True, False] if has_ck else [False]
-        for ck_mode in modes:
-            try:
-                with yt_dlp.YoutubeDL(_get_ydl_opts_yt_fast(use_cookie=ck_mode)) as ydl:
-                    info = ydl.extract_info(f"ytsearch1:{query}", download=False)
-                    if info and "entries" in info and len(info["entries"]) > 0:
-                        v = info["entries"][0]
-                        if v:
-                            formats = v.get("formats", [])
-                            best_fmt = find_best_progressive_audio(formats)
-                            if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
-                                best_fmt = v
-                            if best_fmt and best_fmt.get("url"):
-                                chosen_raw = (
-                                    v.get("url")
-                                    if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
-                                    else best_fmt.get("url")
-                                )
-                                return {
-                                    "source": "youtube",
-                                    "id": v.get("id"),
-                                    "title": v.get("title"),
-                                    "duration": v.get("duration"),
-                                    "format_id": best_fmt.get("format_id"),
-                                    "ext": best_fmt.get("ext") or "m4a",
-                                    "stream_type": "direct_progressive",
-                                    "raw_url": chosen_raw,
-                                    "url": best_fmt.get("url"),
-                                }
+        if not _YTDLP_SEMAPHORE.acquire(timeout=6.0):
+            logger.warning("Đang có luồng yt-dlp khác chạy -> chuyển nhanh sang SoundCloud để tránh tràn RAM!")
+            return None
+        try:
+            has_ck = _resolve_active_cookie_file() is not None
+            modes = [True, False] if has_ck else [False]
+            for ck_mode in modes:
+                try:
+                    with yt_dlp.YoutubeDL(_get_ydl_opts_yt_fast(use_cookie=ck_mode)) as ydl:
+                        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+                        if info and "entries" in info and len(info["entries"]) > 0:
+                            v = info["entries"][0]
+                            if v:
+                                formats = v.get("formats", [])
+                                best_fmt = find_best_progressive_audio(formats)
+                                if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
+                                    best_fmt = v
+                                if best_fmt and best_fmt.get("url"):
+                                    chosen_raw = (
+                                        v.get("url")
+                                        if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
+                                        else best_fmt.get("url")
+                                    )
+                                    return {
+                                        "source": "youtube",
+                                        "id": v.get("id"),
+                                        "title": v.get("title"),
+                                        "duration": v.get("duration"),
+                                        "format_id": best_fmt.get("format_id"),
+                                        "ext": best_fmt.get("ext") or "m4a",
+                                        "stream_type": "direct_progressive",
+                                        "raw_url": chosen_raw,
+                                        "url": best_fmt.get("url"),
+                                    }
 
-                            hls_url = get_hls_fallback_url(formats)
-                            if hls_url:
-                                encoded_hls = urllib.parse.quote(hls_url, safe="")
-                                return {
-                                    "source": "youtube_hls_proxied",
-                                    "id": v.get("id"),
-                                    "title": v.get("title"),
-                                    "duration": v.get("duration"),
-                                    "ext": "aac",
-                                    "stream_type": "server_progressive_stream",
-                                    "raw_url": hls_url,
-                                    "url": f"{base_host}/stream?m3u8={encoded_hls}",
-                                }
-            except Exception as inner_e:
-                logger.warning(f"YouTube mode cookie={ck_mode} bỏ qua: {inner_e}")
-        return None
+                                hls_url = get_hls_fallback_url(formats)
+                                if hls_url:
+                                    encoded_hls = urllib.parse.quote(hls_url, safe="")
+                                    return {
+                                        "source": "youtube_hls_proxied",
+                                        "id": v.get("id"),
+                                        "title": v.get("title"),
+                                        "duration": v.get("duration"),
+                                        "ext": "aac",
+                                        "stream_type": "server_progressive_stream",
+                                        "raw_url": hls_url,
+                                        "url": f"{base_host}/stream?m3u8={encoded_hls}",
+                                    }
+                except Exception as inner_e:
+                    logger.warning(f"YouTube mode cookie={ck_mode} bỏ qua: {inner_e}")
+            return None
+        finally:
+            _YTDLP_SEMAPHORE.release()
+            gc.collect()
 
     try:
         logger.info(f"[YOUTUBE SEARCH] Searching YouTube for: '{query}'")
@@ -623,13 +637,15 @@ def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
 
 
 def _stream_ffmpeg_mp3(source_audio_url: str):
-    """Chuyển luồng YouTube/TVBox sang MP3 128kbps chuẩn cho ESP32."""
+    """Chuyển luồng YouTube/TVBox sang MP3 24kHz mono 96kbps siêu nhẹ (tiết kiệm 50% RAM/CPU cho Render Free)."""
     ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
         ffmpeg_bin,
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        "1",
         "-reconnect",
         "1",
         "-reconnect_streamed",
@@ -642,16 +658,29 @@ def _stream_ffmpeg_mp3(source_audio_url: str):
         "-acodec",
         "libmp3lame",
         "-ab",
-        "128k",
+        "96k",
         "-ar",
-        "44100",
+        "24000",
         "-ac",
-        "2",
+        "1",
         "-f",
         "mp3",
         "pipe:1",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=16384)
+    # Dọn bớt tiến trình ffmpeg cũ nếu đang có >= 2 tiến trình chạy song song để chống tràn RAM 512MB
+    with _FFMPEG_LOCK:
+        alive = [p for p in _ACTIVE_FFMPEG_PROCS if p.poll() is None]
+        while len(alive) >= 2:
+            old_p = alive.pop(0)
+            try:
+                old_p.kill()
+            except Exception:
+                pass
+        _ACTIVE_FFMPEG_PROCS[:] = alive
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=8192)
+    with _FFMPEG_LOCK:
+        _ACTIVE_FFMPEG_PROCS.append(proc)
     try:
         while True:
             if proc.stdout is None:
@@ -661,11 +690,15 @@ def _stream_ffmpeg_mp3(source_audio_url: str):
                 break
             yield chunk
     finally:
+        with _FFMPEG_LOCK:
+            if proc in _ACTIVE_FFMPEG_PROCS:
+                _ACTIVE_FFMPEG_PROCS.remove(proc)
         try:
             proc.kill()
             proc.wait(timeout=2)
         except Exception:
             pass
+        gc.collect()
 
 
 # ==================== ENDPOINTS ====================
