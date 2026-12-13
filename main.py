@@ -25,9 +25,11 @@ from pydantic import BaseModel
 try:
     from src.mcp_ws_bridge import BRIDGE_STATUS, MCP_TOOLS, run_mcp_bridge_forever
     from src.music_router import get_cache_size, get_cookie_status, router as music_router
+    from src.utility_tools import get_active_alarms_list, get_thpt_exam_countdown
 except ModuleNotFoundError:
     from mcp_ws_bridge import BRIDGE_STATUS, MCP_TOOLS, run_mcp_bridge_forever  # type: ignore
     from music_router import get_cache_size, get_cookie_status, router as music_router  # type: ignore
+    from utility_tools import get_active_alarms_list, get_thpt_exam_countdown  # type: ignore
 
 load_dotenv()
 
@@ -200,6 +202,16 @@ def health_check():
         "cookie_active": get_cookie_status()["active"],
         "total_tool_calls": BRIDGE_STATUS.get("total_tool_calls", 0),
         "cached_songs": get_cache_size(),
+    }
+
+
+@app.get("/api/alarms")
+def api_get_alarms():
+    """Cổng đồng bộ danh sách báo thức & đếm ngược thi THPT cho mạch ESP32 và trang quản trị."""
+    return {
+        "status": "ok",
+        "alarms": get_active_alarms_list(),
+        "thpt_countdown": get_thpt_exam_countdown(),
     }
 
 

@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import json
 import os
 import re
+import threading
 import unicodedata
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -460,3 +463,226 @@ def get_lottery_results(region: str = "mien_bac") -> dict[str, Any]:
         "region": label,
         "latest_draws": latest_items,
     }
+
+
+# ============================================================================
+# 5. ĐẾM NGƯỢC NGÀY THI TỐT NGHIỆP THPT QUỐC GIA + LỜI ĐỘNG VIÊN
+# ============================================================================
+_VN_TZ = dt.timezone(dt.timedelta(hours=7))
+
+_MOTIVATION_QUOTES = [
+    "Mỗi ngày tiến bộ thêm một phần trăm, đến ngày thi bạn sẽ bất ngờ với chính mình!",
+    "Chỉ cần tập trung trọn vẹn 25 phút hôm nay, một chương khó cũng sẽ trở nên dễ dàng.",
+    "Không cần học quá sức trong một đêm, chỉ cần đều đặn mỗi ngày không bỏ cuộc!",
+    "Sai ở lúc luyện tập là điều tuyệt vời nhất, vì vào phòng thi bạn sẽ không bao giờ sai câu đó nữa.",
+    "Một công thức nhớ chắc hôm nay có thể là điểm cộng quyết định cánh cửa đại học mơ ước của bạn.",
+    "Hít thở sâu, giữ nhịp Pomodoro 25 phút học, 5 phút nghỉ — kiên trì chính là siêu năng lực của người đỗ cao!",
+    "Mọi nỗ lực thầm lặng lúc này đều đang viết nên kết quả rực rỡ vào tháng Sáu tới.",
+]
+
+
+def get_thpt_exam_countdown(custom_exam_date: str | None = None) -> dict[str, Any]:
+    now_vn = dt.datetime.now(_VN_TZ)
+    today = now_vn.date()
+
+    raw_date = (custom_exam_date or os.environ.get("THPT_EXAM_DATE", "")).strip()
+    exam_date: dt.date | None = None
+    if raw_date:
+        try:
+            exam_date = dt.date.fromisoformat(raw_date)
+        except ValueError:
+            exam_date = None
+
+    if exam_date is None:
+        # Kỳ thi Tốt nghiệp THPT Quốc gia thường diễn ra cuối tháng 6 (mặc định 26/06)
+        candidate = dt.date(today.year, 6, 26)
+        exam_date = candidate if candidate >= today else dt.date(today.year + 1, 6, 26)
+
+    days_left = (exam_date - today).days
+    quote = _MOTIVATION_QUOTES[today.toordinal() % len(_MOTIVATION_QUOTES)]
+
+    if days_left > 0:
+        summary = f"Còn đúng {days_left} ngày (khoảng {days_left // 7} tuần) nữa là tới kỳ thi Tốt nghiệp THPT Quốc gia ({exam_date.strftime('%d/%m/%Y')})."
+    elif days_left == 0:
+        summary = f"Hôm nay ({exam_date.strftime('%d/%m/%Y')}) chính là ngày thi Tốt nghiệp THPT! Chúc bạn thật bình tĩnh, tự tin và làm bài xuất sắc!"
+    else:
+        summary = f"Kỳ thi ngày {exam_date.strftime('%d/%m/%Y')} đã diễn ra cách đây {-days_left} ngày."
+
+    return {
+        "status": "ok",
+        "today_vn": now_vn.strftime("%d/%m/%Y %H:%M"),
+        "exam_date": exam_date.strftime("%d/%m/%Y"),
+        "days_left": days_left,
+        "weeks_left": max(0, days_left // 7),
+        "summary": summary,
+        "motivation": quote,
+    }
+
+
+# ============================================================================
+# 6. QUẢN LÝ BÁO THỨC & CÀI ĐẶT CHUÔNG BÁO THỨC (ĐỒNG BỘ GIỜ VIỆT NAM UTC+7)
+# ============================================================================
+_ALARM_LOCK = threading.Lock()
+_ALARM_FILE = Path(
+    os.environ.get(
+        "LUMI_ALARM_FILE",
+        "/tmp/lumi_alarms.json" if os.name != "nt" else "lumi_alarms.json",
+    )
+)
+
+ALARM_RINGTONES: dict[str, str] = {
+    "nhe_nhang": "Chuông nhẹ nhàng êm dịu",
+    "piano_sang": "Piano buổi sáng trong trẻo",
+    "lofi_binh_minh": "Nhạc Lofi bình minh thư giãn",
+    "soi_dong": "Chuông sôi động đánh thức nhanh",
+    "chuong_co_dien": "Chuông đồng hồ cổ điển",
+}
+
+
+def _load_alarms() -> list[dict[str, Any]]:
+    if not _ALARM_FILE.exists():
+        return []
+    try:
+        data = json.loads(_ALARM_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_alarms(alarms: list[dict[str, Any]]) -> None:
+    try:
+        _ALARM_FILE.write_text(json.dumps(alarms, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def get_active_alarms_list() -> list[dict[str, Any]]:
+    with _ALARM_LOCK:
+        return [a for a in _load_alarms() if a.get("enabled", True)]
+
+
+def _parse_hhmm(raw: str) -> tuple[int, int] | None:
+    s = (raw or "").strip().lower()
+    s = s.replace("h", ":").replace("giờ", ":").replace(" ", "")
+    m = re.match(r"^(\d{1,2})(?::(\d{1,2}))?$", s)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2) or 0)
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return hh, mm
+    return None
+
+
+def manage_alarms(
+    action: str = "xem",
+    gio: str = "",
+    nhan: str = "Báo thức học tập LUMI",
+    lap_lai: str = "mot_lan",
+    kieu_chuong: str = "piano_sang",
+    alarm_id: str = "",
+) -> dict[str, Any]:
+    act = _remove_accents(action or "xem").lower().strip()
+    now_vn = dt.datetime.now(_VN_TZ)
+
+    ringtone_key = kieu_chuong if kieu_chuong in ALARM_RINGTONES else "piano_sang"
+
+    with _ALARM_LOCK:
+        alarms = _load_alarms()
+
+        if act in ("xem", "list", "danh_sach"):
+            return {
+                "status": "ok",
+                "current_time_vn": now_vn.strftime("%H:%M %d/%m/%Y"),
+                "total": len(alarms),
+                "alarms": alarms,
+                "available_ringtones": ALARM_RINGTONES,
+            }
+
+        if act in ("dat", "set", "them", "add"):
+            parsed = _parse_hhmm(gio)
+            if not parsed:
+                return {
+                    "status": "error",
+                    "message": "Giờ báo thức chưa hợp lệ. Hãy đọc rõ giờ phút dạng HH:MM (ví dụ 06:00 hoặc 21:30).",
+                }
+            hh, mm = parsed
+            time_str = f"{hh:02d}:{mm:02d}"
+            target_dt = now_vn.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if target_dt <= now_vn:
+                target_dt += dt.timedelta(days=1)
+            mins_until = int((target_dt - now_vn).total_seconds() // 60)
+
+            new_id = f"ALM-{len(alarms) + 1:02d}-{hh:02d}{mm:02d}"
+            item = {
+                "id": new_id,
+                "time": time_str,
+                "label": (nhan or "Báo thức học tập LUMI").strip(),
+                "repeat": lap_lai or "mot_lan",
+                "ringtone": ringtone_key,
+                "ringtone_name": ALARM_RINGTONES[ringtone_key],
+                "enabled": True,
+                "created_at": now_vn.strftime("%Y-%m-%d %H:%M"),
+            }
+            alarms = [a for a in alarms if a.get("time") != time_str]
+            alarms.append(item)
+            alarms.sort(key=lambda x: x.get("time", ""))
+            _save_alarms(alarms)
+
+            hrs_left, rem_mins = divmod(mins_until, 60)
+            countdown_text = f"{hrs_left} giờ {rem_mins} phút" if hrs_left > 0 else f"{rem_mins} phút"
+            hint = (
+                f"Nếu khoảng thời gian nhỏ hơn 180 phút (hiện còn {mins_until} phút), bạn có thể bật kèm "
+                f"self.pomodoro.start(minutes={mins_until}, subject='{item['label']}') để đếm ngược trực tiếp trên màn hình LUMI."
+                if 1 <= mins_until <= 180
+                else "Báo thức đã lưu trên hệ thống LUMI Cloud và sẵn sàng đồng bộ qua /api/alarms."
+            )
+            return {
+                "status": "ok",
+                "message": f"Đã đặt báo thức lúc {time_str} ({item['label']}) với {item['ringtone_name']}. Còn {countdown_text} nữa sẽ tới giờ.",
+                "alarm": item,
+                "minutes_until": mins_until,
+                "instruction": hint,
+            }
+
+        if act in ("chon_chuong", "doi_chuong", "ringtone"):
+            if not alarms:
+                return {
+                    "status": "ok",
+                    "message": f"Đã chọn mặc định kiểu chuông: {ALARM_RINGTONES[ringtone_key]}. Hiện chưa có báo thức nào đang đặt.",
+                    "available_ringtones": ALARM_RINGTONES,
+                }
+            updated = 0
+            for a in alarms:
+                if not alarm_id or a.get("id") == alarm_id or (gio and a.get("time") == gio):
+                    a["ringtone"] = ringtone_key
+                    a["ringtone_name"] = ALARM_RINGTONES[ringtone_key]
+                    updated += 1
+            _save_alarms(alarms)
+            return {
+                "status": "ok",
+                "message": f"Đã đổi chuông báo thức sang '{ALARM_RINGTONES[ringtone_key]}' cho {updated} báo thức.",
+                "alarms": alarms,
+            }
+
+        if act in ("xoa", "delete", "tat", "cancel", "huy"):
+            if alarm_id.lower() in ("all", "tat_ca") or (not alarm_id and not gio):
+                count = len(alarms)
+                _save_alarms([])
+                return {"status": "ok", "message": f"Đã xóa toàn bộ {count} báo thức."}
+            before = len(alarms)
+            parsed = _parse_hhmm(gio) if gio else None
+            target_t = f"{parsed[0]:02d}:{parsed[1]:02d}" if parsed else ""
+            alarms = [
+                a for a in alarms
+                if not ((alarm_id and a.get("id") == alarm_id) or (target_t and a.get("time") == target_t))
+            ]
+            _save_alarms(alarms)
+            removed = before - len(alarms)
+            return {
+                "status": "ok",
+                "message": f"Đã hủy {removed} báo thức." if removed else "Không tìm thấy báo thức khớp để hủy.",
+                "alarms": alarms,
+            }
+
+    return {"status": "error", "message": f"Hành động báo thức '{action}' không hợp lệ."}

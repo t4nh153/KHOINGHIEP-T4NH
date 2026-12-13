@@ -24,8 +24,10 @@ try:
     from src.utility_tools import (
         get_football_scores,
         get_lottery_results,
+        get_thpt_exam_countdown,
         get_vietnam_news,
         get_weather_forecast,
+        manage_alarms,
     )
 except ModuleNotFoundError:
     from music_router import extract_music, fast_prepare_song  # type: ignore
@@ -33,8 +35,10 @@ except ModuleNotFoundError:
     from utility_tools import (  # type: ignore
         get_football_scores,
         get_lottery_results,
+        get_thpt_exam_countdown,
         get_vietnam_news,
         get_weather_forecast,
+        manage_alarms,
     )
 
 logger = logging.getLogger("xiaozhi-mcp-bridge")
@@ -308,6 +312,92 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["song_query"],
         },
     },
+    {
+        "name": "dem_nguoc_thi_thpt",
+        "description": (
+            "Đếm ngược chính xác số ngày và số tuần còn lại đến kỳ thi Tốt nghiệp THPT Quốc gia "
+            "kèm một lời động viên ngắn giàu cảm hứng. Gọi khi học sinh hỏi còn bao nhiêu ngày nữa thi THPT, "
+            "chào buổi sáng hoặc cần tiếp thêm động lực học tập."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ngay_thi": {
+                    "type": "string",
+                    "description": "Ngày thi tùy chọn định dạng YYYY-MM-DD (bỏ trống để dùng lịch thi THPT mặc định)",
+                }
+            },
+        },
+    },
+    {
+        "name": "quan_ly_bao_thuc",
+        "description": (
+            "Đặt báo thức, xem danh sách báo thức, xóa/hủy báo thức hoặc đổi kiểu chuông báo thức "
+            "(nhẹ nhàng, piano buổi sáng, lofi bình minh, sôi động, chuông cổ điển) theo giờ Việt Nam."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["dat", "xem", "xoa", "chon_chuong"],
+                    "description": "'dat' để đặt báo thức mới, 'xem' để xem danh sách, 'xoa' để hủy, 'chon_chuong' để đổi nhạc chuông",
+                    "default": "xem",
+                },
+                "gio": {
+                    "type": "string",
+                    "description": "Giờ báo thức dạng HH:MM theo định dạng 24h (ví dụ: '06:00', '05:30', '21:15')",
+                },
+                "nhan": {
+                    "type": "string",
+                    "description": "Tên/ghi chú báo thức (ví dụ: 'Dậy ôn Hóa', 'Bắt đầu học bài')",
+                    "default": "Báo thức học tập LUMI",
+                },
+                "lap_lai": {
+                    "type": "string",
+                    "enum": ["mot_lan", "hang_ngay", "t2_t6"],
+                    "description": "Chu kỳ lặp lại báo thức",
+                    "default": "mot_lan",
+                },
+                "kieu_chuong": {
+                    "type": "string",
+                    "enum": ["nhe_nhang", "piano_sang", "lofi_binh_minh", "soi_dong", "chuong_co_dien"],
+                    "description": "Kiểu chuông báo thức mong muốn",
+                    "default": "piano_sang",
+                },
+                "alarm_id": {
+                    "type": "string",
+                    "description": "Mã báo thức cần xóa/đổi chuông (để 'all' nếu muốn xóa hết)",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "bat_nhac_tap_trung_study",
+        "description": (
+            "Chuẩn bị không gian học tập Study With Me kiểu YouTube Pomodoro 25/5 (Lofi Study, Piano & Tiếng mưa, "
+            "Tiếng mưa rừng không lời, Nhạc sóng não Alpha) để tập trung sâu hoặc thư giãn 5 phút sau khi hết giờ Pomodoro."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "khong_gian": {
+                    "type": "string",
+                    "enum": ["lofi_study", "piano_mua", "tieng_mua_rung", "song_nao_alpha"],
+                    "description": "Phong cách âm thanh: 'lofi_study', 'piano_mua' (Piano & Tiếng mưa), 'tieng_mua_rung', 'song_nao_alpha'",
+                    "default": "piano_mua",
+                },
+                "so_phut_pomodoro": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 120,
+                    "description": "Số phút tập trung Pomodoro muốn bật kèm (mặc định 25 phút)",
+                    "default": 25,
+                },
+            },
+        },
+    },
 ]
 
 
@@ -361,6 +451,51 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
     if name == "tra_cuu_xo_so":
         res = get_lottery_results(str(args.get("mien") or "mien_bac"))
         return json.dumps(res, ensure_ascii=False)
+
+    if name == "dem_nguoc_thi_thpt":
+        res = get_thpt_exam_countdown(args.get("ngay_thi"))
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "quan_ly_bao_thuc":
+        res = manage_alarms(
+            action=str(args.get("action") or "xem"),
+            gio=str(args.get("gio") or ""),
+            nhan=str(args.get("nhan") or "Báo thức học tập LUMI"),
+            lap_lai=str(args.get("lap_lai") or "mot_lan"),
+            kieu_chuong=str(args.get("kieu_chuong") or "piano_sang"),
+            alarm_id=str(args.get("alarm_id") or ""),
+        )
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "bat_nhac_tap_trung_study":
+        style = str(args.get("khong_gian") or "piano_mua").strip().lower()
+        mins = int(args.get("so_phut_pomodoro") or 25)
+        presets = {
+            "lofi_study": ("Lofi Chill Study 25/5 Pomodoro", "lofi chill study music 25/5 pomodoro", "lofi_study"),
+            "piano_mua": ("Piano & Tiếng Mưa Tập Trung Sâu (Study With Me)", "pomodoro 25/5 piano va tieng mua study with me", "piano_study"),
+            "tieng_mua_rung": ("Tiếng Mưa Rơi & Thiên Nhiên Không Lời", "rain sounds for studying deep focus no music", "rain_focus"),
+            "song_nao_alpha": ("Nhạc Sóng Não Alpha Tăng Tập Trung Ghi Nhớ", "nhac song nao alpha tang tap trung ghi nho hoc tap", "alpha_focus"),
+        }
+        label, yt_query, radio_code = presets.get(style, presets["piano_mua"])
+        base_url = os.environ.get("PUBLIC_BASE_URL", "https://khoinghiep-t4nh.onrender.com").rstrip("/")
+        prepared = fast_prepare_song(yt_query, base_host=base_url)
+        return json.dumps(
+            {
+                "status": "ready",
+                "style": style,
+                "label": label,
+                "pomodoro_minutes": mins,
+                "recommended_radio_station": radio_code,
+                "prepared_youtube_title": prepared.get("title") if prepared else None,
+                "instruction": (
+                    f"Đã chuẩn bị không gian học tập '{label}'. "
+                    f"Hãy gọi self.pomodoro.start(minutes={mins}, subject='Tập trung {label}') để bật đồng hồ Pomodoro trên màn hình, "
+                    f"và gợi ý học sinh: muốn phát ngay đài '{radio_code}' (self.radio.play_station) để học cùng nhạc nền, "
+                    "hay chờ hết 25 phút tập trung rồi mới bật nhạc Lofi thư giãn 5 phút!"
+                ),
+            },
+            ensure_ascii=False,
+        )
 
     if name in ("chuan_bi_phat_nhac", "tim_nhac_thu_gian"):
         song_q = str(args.get("song_query") or "lofi chill study").strip()

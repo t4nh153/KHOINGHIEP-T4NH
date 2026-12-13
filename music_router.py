@@ -766,6 +766,9 @@ RADIO_STREAMS: dict[str, tuple[str, str]] = {
     "vovgt_hcm": ("VOV Giao thông TP.HCM FM 91MHz", "https://play.vovgiaothong.vn/live/gthcm/playlist.m3u8"),
     "vov_mekong": ("VOV Mê Kông FM 90MHz", "https://str.vov.gov.vn/vovlive/vovgtMeKong.sdp_aac/playlist.m3u8"),
     "lofi_study": ("Lofi Study Focus 24/7", "https://stream.laut.fm/lofi"),
+    "piano_study": ("Piano & Nhạc Không Lời Tập Trung", "https://stream.laut.fm/pianoradio"),
+    "rain_focus": ("Nhạc Chill & Thư Giãn Học Tập", "https://stream.laut.fm/chillout"),
+    "alpha_focus": ("Nhạc Sóng Não & Tập Trung Sâu", "https://stream.laut.fm/ambient"),
     "bbc_world": ("BBC World Service English", "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service"),
 }
 
