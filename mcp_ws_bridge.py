@@ -402,30 +402,216 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 # ============================================================================
-# CHUẨN HÓA KÝ HIỆU HÓA HỌC SANG VĂN NÓI TỰ NHIÊN TIẾNG VIỆT CHO TTS
+# BỘ BIÊN DỊCH KÝ HIỆU TOÁN - LÝ - HÓA SANG VĂN NÓI TỰ NHIÊN TIẾNG VIỆT CHO TTS
 # ============================================================================
 _SUBSCRIPT_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 
+_VN_DIGIT_WORDS = {
+    "0": "không", "1": "một", "2": "hai", "3": "ba", "4": "bốn",
+    "5": "năm", "6": "sáu", "7": "bảy", "8": "tám", "9": "chín",
+    "10": "mười", "11": "mười một", "12": "mười hai", "14": "mười bốn",
+    "16": "mười sáu", "17": "mười bảy", "18": "mười tám", "22": "hai mươi hai",
+    "31": "ba mươi mốt", "33": "ba mươi ba", "35": "ba mươi lăm",
+}
 
-def _normalize_chemistry_for_voice(text: str | None) -> str:
-    """Chuyển ký hiệu liên kết, mũi tên, nhiệt độ, kết tủa sang văn nói tự nhiên của giáo viên Hóa Việt Nam."""
+# Các công thức phân tử phổ thông THPT -> văn nói chuẩn tiếng Việt (ưu tiên khớp dài trước)
+_CHEM_FORMULA_TO_VOICE: list[tuple[str, str]] = [
+    ("C12H22O11", "Cê mười hai, Hát hai mươi hai, Ô mười một"),
+    ("CH3COOC2H5", "Cê hát ba, Cê Ô Ô, Cê hai hát năm"),
+    ("CH3COOCH3", "Cê hát ba, Cê Ô Ô, Cê hát ba"),
+    ("HCOOC2H5", "Hát Cê Ô Ô, Cê hai hát năm"),
+    ("HCOOCH3", "Hát Cê Ô Ô, Cê hát ba"),
+    ("Al2(SO4)3", "A Lờ hai, Ét Ô bốn ba lần"),
+    ("Fe2(SO4)3", "Ép E hai, Ét Ô bốn ba lần"),
+    ("Ca(HCO3)2", "Cê A, Hát Cê Ô ba hai lần"),
+    ("Ba(HCO3)2", "Bê A, Hát Cê Ô ba hai lần"),
+    ("Mg(HCO3)2", "Mờ Gờ, Hát Cê Ô ba hai lần"),
+    ("Fe(NO3)3", "Ép E, Nờ Ô ba ba lần"),
+    ("Fe(NO3)2", "Ép E, Nờ Ô ba hai lần"),
+    ("Cu(NO3)2", "Cê U, Nờ Ô ba hai lần"),
+    ("Ca(OH)2", "Cê A, Ô Hát hai lần"),
+    ("Ba(OH)2", "Bê A, Ô Hát hai lần"),
+    ("Fe(OH)3", "Ép E, Ô Hát ba lần"),
+    ("Fe(OH)2", "Ép E, Ô Hát hai lần"),
+    ("Al(OH)3", "A Lờ, Ô Hát ba lần"),
+    ("Cu(OH)2", "Cê U, Ô Hát hai lần"),
+    ("Mg(OH)2", "Mờ Gờ, Ô Hát hai lần"),
+    ("Zn(OH)2", "Zét Nờ, Ô Hát hai lần"),
+    ("C6H12O6", "Cê sáu, Hát mười hai, Ô sáu"),
+    ("C6H10O5", "Cê sáu, Hát mười, Ô năm"),
+    ("CH3COOH", "Cê hát ba, Cê Ô Ô Hát"),
+    ("CH3CHO", "Cê hát ba, Cê Hát Ô"),
+    ("C2H5OH", "Cê hai hát năm Ô Hát"),
+    ("CH3OH", "Cê hát ba Ô Hát"),
+    ("C6H5OH", "Cê sáu hát năm Ô Hát"),
+    ("C6H5NH2", "Cê sáu hát năm Nờ Hát hai"),
+    ("CH3NH2", "Cê hát ba Nờ Hát hai"),
+    ("NH4NO3", "Nờ Hát bốn Nờ Ô ba"),
+    ("NH4Cl", "Nờ Hát bốn Cờ Lo"),
+    ("NaHCO3", "Nờ A Hát Cê Ô ba"),
+    ("Na2CO3", "Nờ A hai Cê Ô ba"),
+    ("Na2SO4", "Nờ A hai Ét Ô bốn"),
+    ("K2SO4", "Ca hai Ét Ô bốn"),
+    ("KMnO4", "Ca Mờ Nờ Ô bốn"),
+    ("K2Cr2O7", "Ca hai Cờ Rờ hai Ô bảy"),
+    ("H2SO4", "Hát hai Ét Ô bốn"),
+    ("H3PO4", "Hát ba Pê Ô bốn"),
+    ("BaSO4", "Bê A Ét Ô bốn"),
+    ("CaSO4", "Cê A Ét Ô bốn"),
+    ("CuSO4", "Cê U Ét Ô bốn"),
+    ("FeSO4", "Ép E Ét Ô bốn"),
+    ("ZnSO4", "Zét Nờ Ét Ô bốn"),
+    ("MgSO4", "Mờ Gờ Ét Ô bốn"),
+    ("CaCO3", "Cê A Cê Ô ba"),
+    ("BaCO3", "Bê A Cê Ô ba"),
+    ("AgNO3", "A Gờ Nờ Ô ba"),
+    ("BaCl2", "Bê A Cờ Lo hai"),
+    ("CaCl2", "Cê A Cờ Lo hai"),
+    ("MgCl2", "Mờ Gờ Cờ Lo hai"),
+    ("ZnCl2", "Zét Nờ Cờ Lo hai"),
+    ("CuCl2", "Cê U Cờ Lo hai"),
+    ("FeCl3", "Ép E Cờ Lo ba"),
+    ("FeCl2", "Ép E Cờ Lo hai"),
+    ("AlCl3", "A Lờ Cờ Lo ba"),
+    ("Al2O3", "A Lờ hai Ô ba"),
+    ("Fe2O3", "Ép E hai Ô ba"),
+    ("Fe3O4", "Ép E ba Ô bốn"),
+    ("HNO3", "Hát Nờ Ô ba"),
+    ("NaOH", "Nờ A Ô Hát"),
+    ("NaCl", "Nờ A Cờ Lo"),
+    ("AgCl", "A Gờ Cờ Lo"),
+    ("C2H4", "Cê hai hát bốn"),
+    ("C2H2", "Cê hai hát hai"),
+    ("C6H6", "Cê sáu hát sáu"),
+    ("HCl", "Hát Cờ Lo"),
+    ("KOH", "Ca Ô Hát"),
+    ("CaO", "Cê A Ô"),
+    ("CuO", "Cê U Ô"),
+    ("FeO", "Ép E Ô"),
+    ("MgO", "Mờ Gờ Ô"),
+    ("ZnO", "Zét Nờ Ô"),
+    ("CO2", "Cê Ô hai"),
+    ("SO2", "Ét Ô hai"),
+    ("NO2", "Nờ Ô hai"),
+    ("H2O", "Hát hai Ô"),
+    ("NH3", "Nờ Hát ba"),
+    ("CH4", "Cê Hát bốn"),
+    ("H2S", "Hát hai Ét"),
+    ("Cl2", "Cờ Lo hai"),
+    ("Br2", "Bờ Rôm hai"),
+    ("O2", "Ô hai"),
+    ("H2", "Hát hai"),
+    ("N2", "Nờ hai"),
+]
+
+# Từ điển phiên âm danh pháp Hóa học GDPT 2018 sang cách đọc tự nhiên tiếng Việt cho TTS
+_IUPAC_TO_VI_VOICE: list[tuple[str, str]] = [
+    ("carboxylic acid", "a-xít các-bô-xy-lích"),
+    ("amino acid", "a-mi-nô a-xít"),
+    ("ethyl acetate", "ê-tyl a-xê-tát"),
+    ("methyl acetate", "mê-tyl a-xê-tát"),
+    ("methyl methacrylate", "mê-tyl mê-ta-cri-lát"),
+    ("poly(vinyl chloride)", "pô-li vi-nyl cờ-lo-rua"),
+    ("polyethylene", "pô-li-ê-ti-len"),
+    ("polypropylene", "pô-li-prô-pi-len"),
+    ("polystyrene", "pô-li-xti-ren"),
+    ("glutamic acid", "a-xít glu-ta-mích"),
+    ("acetic acid", "a-xít a-xê-tích"),
+    ("formic acid", "a-xít phoóc-mích"),
+    ("sulfuric acid", "a-xít sun-fu-rích"),
+    ("nitric acid", "a-xít ni-trích"),
+    ("hydrochloric acid", "a-xít hi-đrô-cờ-lo-rích"),
+    ("carbohydrate", "các-bô-hi-đrát"),
+    ("saccharose", "sắc-ca-rô-zơ"),
+    ("cellulose", "xen-lu-lô-zơ"),
+    ("fructose", "fruc-tô-zơ"),
+    ("glucose", "glu-cô-zơ"),
+    ("maltose", "man-tô-zơ"),
+    ("glycerol", "gli-xê-rôn"),
+    ("aldehyde", "an-đê-hít"),
+    ("alcohol", "an-côn"),
+    ("alkane", "an-kan"),
+    ("alkene", "an-ken"),
+    ("alkyne", "an-kin"),
+    ("ketone", "xê-tôn"),
+    ("ester", "ê-xte"),
+    ("lipid", "li-pít"),
+    ("amine", "a-min"),
+    ("peptide", "pép-tít"),
+    ("protein", "prô-tê-in"),
+    ("polymer", "pô-li-me"),
+    ("aniline", "a-ni-lin"),
+    ("glycine", "gly-xin"),
+    ("alanine", "a-la-nin"),
+    ("valine", "va-lin"),
+    ("lysine", "ly-zin"),
+    ("phenol", "phê-non"),
+    ("benzene", "ben-zen"),
+    ("toluene", "tô-lu-en"),
+    ("styrene", "xti-ren"),
+    ("ethanol", "ê-ta-non"),
+    ("methanol", "mê-ta-non"),
+    ("ethylene", "ê-ti-len"),
+    ("acetylene", "a-xê-ti-len"),
+    ("methane", "mê-tan"),
+    ("ethane", "ê-tan"),
+    ("propane", "prô-pan"),
+    ("butane", "bu-tan"),
+]
+
+
+def _normalize_stem_for_voice(text: str | None, subject: str | None = None) -> str:
+    """Chuyển ký hiệu Toán - Lý - Hóa & danh pháp IUPAC sang văn nói tiếng Việt tự nhiên cho TTS."""
     if not text:
         return ""
     s = text.translate(_SUBSCRIPT_MAP)
-    # Phản ứng thuận nghịch / mũi tên
-    s = re.sub(r"\s*(?:⇌|⇄|<=>|<->)\s*", " phản ứng thuận nghịch tạo thành ", s)
-    s = re.sub(r"\s*(?:→|->|-->)\s*", " tạo thành ", s)
-    # Liên kết ba & nối đôi giữa các nhóm nguyên tử (vd: CH≡CH, CH2=CH-CH3, C=O, C=C)
-    s = re.sub(r"([A-Za-z0-9\)])\s*≡\s*([A-Za-z\(])", r"\1 nối ba \2", s)
-    s = re.sub(r"([A-Za-z0-9\)])\s*=\s*([A-Z\(])", r"\1 nối đôi \2", s)
-    # Liên kết đơn giữa hai nhóm hữu cơ (vd: CH3-CH2-OH, CH3-COO-C2H5) -> ngắt nhịp dấu phẩy cho TTS đọc tự nhiên
-    s = re.sub(r"((?:CH\d*|C\d*H\d*|COO|OH|NH\d*|CHO|COOH|Cl|Br|NO2|C6H5))\s*-\s*(?=[A-Z])", r"\1, ", s)
-    # Điều kiện & trạng thái
-    s = re.sub(r"\bt\s*°", "đun nóng", s, flags=re.IGNORECASE)
-    s = s.replace("↓", " kết tủa").replace("↑", " khí bay lên")
-    # Dọn khoảng trắng thừa
+
+    # 1. Phản ứng & liên kết Hóa học (chỉ chạy cho Hóa hoặc tổng hợp; tránh đụng dấu '=' của Toán/Lý)
+    if subject in (None, "", "hoa"):
+        s = re.sub(r"\s*(?:⇌|⇄|<=>|<->)\s*", " phản ứng thuận nghịch tạo thành ", s)
+        s = re.sub(r"\s*(?:→|->|-->)\s*", " tạo thành ", s)
+        s = re.sub(r"([A-Za-z0-9\)])≡([A-Za-z\(])", r"\1 nối ba \2", s)
+        s = re.sub(r"([A-Za-z0-9\)])=([A-Z\(])", r"\1 nối đôi \2", s)
+        s = re.sub(r"((?:CH\d*|C\d*H\d*|COO|OH|NH\d*|CHO|COOH|Cl|Br|NO2|C6H5))-([A-Z])", r"\1, \2", s)
+        s = re.sub(r"\bt\s*°", "đun nóng", s, flags=re.IGNORECASE)
+        s = s.replace("↓", " kết tủa").replace("↑", " khí bay lên")
+
+        for formula, spoken in _CHEM_FORMULA_TO_VOICE:
+            s = re.sub(
+                rf"(?<![A-Za-z])(\d*){re.escape(formula)}(?![A-Za-z0-9])",
+                lambda m, sp=spoken: (f"{m.group(1)} {sp}" if m.group(1) else sp),
+                s,
+            )
+        for en_term, vi_spoken in _IUPAC_TO_VI_VOICE:
+            s = re.sub(rf"\b{re.escape(en_term)}\b", vi_spoken, s, flags=re.IGNORECASE)
+    else:
+        s = re.sub(r"\s*(?:→|->)\s*", " tiến tới ", s)
+
+    # 3. Ký hiệu Toán học & Vật lý sang văn nói tiếng Việt
+    s = s.replace("m/s²", " mét trên giây bình phương").replace("m/s^2", " mét trên giây bình phương")
+    s = s.replace("J/(kg·K)", " jun trên ki-lô-gam ken-vin").replace("J/kg.K", " jun trên ki-lô-gam ken-vin")
+    s = s.replace("kW·h", " ki-lô-oát giờ").replace("kWh", " ki-lô-oát giờ")
+    s = s.replace("°C", " độ C").replace("MeV", " mê-ga ê-léc-trôn vôn")
+    s = s.replace("²", " bình phương").replace("³", " lập phương")
+    s = s.replace("^2", " bình phương").replace("^3", " lập phương")
+    s = s.replace("∛", "căn bậc ba của ").replace("√", "căn bậc hai của ")
+    s = s.replace("∫", "tích phân ").replace("∑", "tổng xích-ma ")
+    s = s.replace("±", " cộng trừ ").replace("≤", " nhỏ hơn hoặc bằng ").replace("≥", " lớn hơn hoặc bằng ")
+    s = s.replace("≠", " khác ").replace("≈", " xấp xỉ ")
+    s = s.replace("+∞", " dương vô cùng").replace("-∞", " âm vô cùng").replace("∞", " vô cùng")
+    s = s.replace("∈", " thuộc ").replace("∀", " với mọi ").replace("∃", " tồn tại ")
+    s = s.replace("⇒", " suy ra ").replace("⇔", " tương đương ")
+    s = s.replace("⊥", " vuông góc ").replace("//", " song song ")
+    s = s.replace("Δ", " đen-ta ").replace("ω", " ô-mê-ga ").replace("λ", " lam-đa ")
+    s = s.replace("φ", " phi ").replace("α", " an-pha ").replace("β", " bê-ta ").replace("γ", " gam-ma ")
+    s = s.replace("μ", " mi-crô ").replace("Ω", " ôm").replace("π", " pi ")
+
     s = re.sub(r"[ \t]{2,}", " ", s)
     return s.strip()
+
+
+# Backward compatibility alias
+_normalize_chemistry_for_voice = _normalize_stem_for_voice
 
 
 # ============================================================================
@@ -567,29 +753,28 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
                     },
                     ensure_ascii=False,
                 )
-            # Làm gọn dữ liệu trả về để LLM phản hồi giọng nói nhanh nhất
-            is_chem = (args.get("subject") == "hoa") or any(
-                k in str(args.get("query", "")).lower()
-                for k in ("hóa", "hoa", "este", "ester", "anken", "alkene", "ankin", "amin", "axit", "acid", "phản ứng", "công thức", "liên kết")
-            )
+            # Làm gọn & phiên âm tự động toàn bộ ký hiệu Toán - Lý - Hóa để TTS đọc tự nhiên
+            subj = args.get("subject")
             compact = [
                 {
                     "title": r.get("title"),
                     "chapter": r.get("chapter"),
                     "doc_type": r.get("doc_type"),
                     "difficulty": r.get("difficulty"),
-                    "voice_summary": _normalize_chemistry_for_voice(r.get("voice_summary")) if is_chem else r.get("voice_summary"),
-                    "content": _normalize_chemistry_for_voice(r.get("content")) if is_chem else r.get("content"),
+                    "voice_summary": _normalize_stem_for_voice(r.get("voice_summary"), subject=subj),
+                    "content": _normalize_stem_for_voice(r.get("content"), subject=subj),
                 }
                 for r in results
             ]
-            payload: dict[str, Any] = {"found": len(compact), "items": compact}
-            if is_chem:
-                payload["voice_instruction"] = (
-                    "Đọc công thức Hóa học hoàn toàn bằng văn nói tự nhiên tiếng Việt như giáo viên: "
-                    "gọi tên chất trước, đọc nối đôi là 'nối đôi', nối ba là 'nối ba', nối đơn ngắt nhịp bằng dấu phẩy, "
-                    "tuyệt đối không đọc dấu '=' là 'bằng' hay '-' là 'gạch ngang'."
-                )
+            payload: dict[str, Any] = {
+                "found": len(compact),
+                "items": compact,
+                "voice_instruction": (
+                    "Đọc toàn bộ công thức Toán - Lý - Hóa bằng văn nói tiếng Việt tự nhiên như giáo viên "
+                    "(nối đôi, nối ba, tạo thành, kết tủa, bình phương, căn bậc hai, ô-mê-ga, lam-đa...). "
+                    "Màn hình LUMI sẽ tự động chuyển ngược lại thành công thức sách giáo khoa!"
+                ),
+            }
             return json.dumps(payload, ensure_ascii=False)
 
         if name == "luu_ket_qua_buoi_hoc":
