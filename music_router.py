@@ -280,10 +280,155 @@ def stream_hls_to_progressive(m3u8_url: str):
             logger.warning(f"Error streaming chunk: {ce}")
 
 
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_EVENTS: dict[str, threading.Event] = {}
+
+
+def _fast_yt_metadata_search(query: str) -> dict[str, str] | None:
+    """Tìm tên bài hát & videoId YouTube cực nhanh (~0.35s) bằng HTTP nhẹ mà không cần khởi động yt-dlp."""
+    try:
+        q_enc = urllib.parse.quote(query)
+        url = f"https://www.youtube.com/results?search_query={q_enc}&sp=EgIQAQ%3D%3D"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        marker = "var ytInitialData = "
+        idx = html.find(marker)
+        if idx == -1:
+            return None
+        end_idx = html.find(";</script>", idx)
+        if end_idx == -1:
+            return None
+        data = json.loads(html[idx + len(marker) : end_idx])
+        contents = (
+            data.get("contents", {})
+            .get("twoColumnSearchResultsRenderer", {})
+            .get("primaryContents", {})
+            .get("sectionListRenderer", {})
+            .get("contents", [])
+        )
+        for sec in contents:
+            for item in sec.get("itemSectionRenderer", {}).get("contents", []):
+                vr = item.get("videoRenderer")
+                if vr and vr.get("videoId"):
+                    vid = vr["videoId"]
+                    title = "".join(r.get("text", "") for r in vr.get("title", {}).get("runs", []))
+                    author = "".join(r.get("text", "") for r in vr.get("ownerText", {}).get("runs", []))
+                    dur = vr.get("lengthText", {}).get("simpleText", "")
+                    return {"id": vid, "title": title, "author": author, "duration_text": dur}
+    except Exception as exc:
+        logger.warning(f"Fast YT metadata search warning: {exc}")
+    return None
+
+
+def _extract_yt_direct_video(video_id: str, base_host: str) -> dict[str, Any] | None:
+    """Giải mã trực tiếp URL video YouTube khi đã biết video_id (bỏ qua bước search của yt-dlp -> nhanh gấp đôi)."""
+    watch_url = f"https://www.youtube.com/watch?v={video_id}"
+    has_ck = _resolve_active_cookie_file() is not None
+    modes = [True, False] if has_ck else [False]
+    for ck_mode in modes:
+        try:
+            with yt_dlp.YoutubeDL(_get_ydl_opts_yt_fast(use_cookie=ck_mode)) as ydl:
+                v = ydl.extract_info(watch_url, download=False)
+                if v:
+                    formats = v.get("formats", [])
+                    best_fmt = find_best_progressive_audio(formats)
+                    if not best_fmt and v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""):
+                        best_fmt = v
+                    if best_fmt and best_fmt.get("url"):
+                        chosen_raw = (
+                            v.get("url")
+                            if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
+                            else best_fmt.get("url")
+                        )
+                        return {
+                            "source": "youtube",
+                            "id": v.get("id") or video_id,
+                            "title": v.get("title"),
+                            "duration": v.get("duration"),
+                            "format_id": best_fmt.get("format_id"),
+                            "ext": best_fmt.get("ext") or "m4a",
+                            "stream_type": "direct_progressive",
+                            "raw_url": chosen_raw,
+                            "url": best_fmt.get("url"),
+                        }
+        except Exception as exc:
+            logger.warning(f"Direct video extract cookie={ck_mode} failed: {exc}")
+    return None
+
+
+def fast_prepare_song(query: str, base_host: str = "") -> dict[str, Any] | None:
+    """Trả tên bài hát trong ~0.4 giây để LUMI hỏi xác nhận ngay, đồng thời nạp ngầm luồng YouTube vào Cache!"""
+    if "%" in query:
+        query = urllib.parse.unquote(query)
+    clean_q = query.strip()
+    if not clean_q:
+        return None
+    if not base_host:
+        base_host = os.environ.get("PUBLIC_BASE_URL", "https://khoinghiep-t4nh.onrender.com").rstrip("/")
+
+    cached = get_cached_music(clean_q)
+    if cached:
+        return cached
+
+    meta = _fast_yt_metadata_search(clean_q)
+    if not meta or not meta.get("id"):
+        # Fallback nếu HTTP nhanh gặp lỗi hiếm
+        return extract_music(clean_q, base_host=base_host)
+
+    vid = meta["id"]
+    title = meta["title"] or clean_q
+    author = meta.get("author", "")
+
+    key_norm = clean_q.lower()
+    with _INFLIGHT_LOCK:
+        if key_norm not in _INFLIGHT_EVENTS:
+            ev = threading.Event()
+            _INFLIGHT_EVENTS[key_norm] = ev
+
+            def _bg_warm() -> None:
+                try:
+                    res = _extract_yt_direct_video(vid, base_host)
+                    if res and res.get("url"):
+                        set_cached_music(clean_q, res)
+                        if author:
+                            set_cached_music(f"{title} {author}", res)
+                    else:
+                        extract_music(clean_q, base_host=base_host)
+                finally:
+                    ev.set()
+                    with _INFLIGHT_LOCK:
+                        _INFLIGHT_EVENTS.pop(key_norm, None)
+
+            threading.Thread(target=_bg_warm, daemon=True).start()
+
+    return {
+        "source": "youtube",
+        "id": vid,
+        "title": f"{title} ({author})" if (author and author.lower() not in title.lower()) else title,
+        "duration_text": meta.get("duration_text", ""),
+    }
+
+
 def extract_music(query: str, base_host: str = "") -> dict[str, Any] | None:
     # Giải mã phòng trường hợp chuỗi query từng bị URL-encode trước đó
     if "%" in query:
         query = urllib.parse.unquote(query)
+
+    # Nếu đang có luồng nạp ngầm từ bước hỏi xác nhận chuan_bi_phat_nhac -> chờ luồng đó hoàn tất thay vì tìm lại từ đầu!
+    key_norm = query.strip().lower()
+    inflight_ev = None
+    with _INFLIGHT_LOCK:
+        inflight_ev = _INFLIGHT_EVENTS.get(key_norm)
+    if inflight_ev is not None:
+        logger.info(f"[AWAIT PREWARM] Chờ luồng nạp ngầm YouTube hoàn tất cho '{key_norm}'...")
+        inflight_ev.wait(timeout=10.0)
 
     # 0. Kiểm tra Smart Cache trước
     cached = get_cached_music(query)

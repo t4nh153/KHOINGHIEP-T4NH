@@ -18,7 +18,7 @@ from typing import Any
 import websockets
 
 try:
-    from src.music_router import extract_music
+    from src.music_router import extract_music, fast_prepare_song
     from src.supabase_service import SupabaseTutorService
     from src.utility_tools import (
         get_football_scores,
@@ -27,7 +27,7 @@ try:
         get_weather_forecast,
     )
 except ModuleNotFoundError:
-    from music_router import extract_music  # type: ignore
+    from music_router import extract_music, fast_prepare_song  # type: ignore
     from supabase_service import SupabaseTutorService  # type: ignore
     from utility_tools import (  # type: ignore
         get_football_scores,
@@ -337,7 +337,7 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
     if name in ("chuan_bi_phat_nhac", "tim_nhac_thu_gian"):
         song_q = str(args.get("song_query") or "lofi chill study").strip()
         base_url = os.environ.get("PUBLIC_BASE_URL", "https://khoinghiep-t4nh.onrender.com").rstrip("/")
-        res = extract_music(song_q, base_host=base_url)
+        res = fast_prepare_song(song_q, base_host=base_url)
         if not res:
             return json.dumps(
                 {"status": "not_found", "message": f"Chưa tìm thấy bài hát '{song_q}' trên YouTube. Hãy hỏi lại tên bài hát chính xác hơn."},
@@ -484,7 +484,20 @@ async def _handle_rpc_message(raw_msg: str) -> str | None:
         logger.info(f"[MCP CALL] Tool={tool_name} | Args={tool_args}")
 
         try:
-            text_result = await asyncio.to_thread(_execute_tool_sync, tool_name, tool_args)
+            text_result = await asyncio.wait_for(
+                asyncio.to_thread(_execute_tool_sync, tool_name, tool_args),
+                timeout=6.5,
+            )
+            is_err = False
+        except asyncio.TimeoutError:
+            logger.warning(f"Tool {tool_name} quá 6.5s -> trả fallback nhanh chống đơ Bot!")
+            text_result = json.dumps(
+                {
+                    "status": "timeout_fallback",
+                    "note": "Kết nối dữ liệu đang bận nhẹ, hãy trả lời ngắn gọn dựa trên kiến thức chuẩn GDPT 2018 của LUMI để không làm học sinh chờ.",
+                },
+                ensure_ascii=False,
+            )
             is_err = False
         except Exception as exc:
             logger.exception(f"Lỗi khi thực thi tool {tool_name}")
