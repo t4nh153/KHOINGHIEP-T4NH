@@ -118,28 +118,66 @@ def get_cache_size() -> int:
 
 # ==================== YOUTUBE & SOUNDCLOUD CONFIG ====================
 RUNTIME_COOKIE_PATH = os.path.join(tempfile.gettempdir(), "xiaozhi_yt_cookies_live.txt")
+SECRET_COOKIE_PATH = "/etc/secrets/cookies.txt"
+
+COOKIE_HEALTH: dict[str, Any] = {
+    "last_yt_status": "untested",  # "ok" | "blocked" | "error" | "untested"
+    "last_yt_used_cookie": False,
+    "last_yt_error": None,
+    "last_yt_checked_at": None,
+}
 
 
-def _resolve_active_cookie_file() -> str | None:
-    """Lấy file cookie ưu tiên: Cookie nạp qua Web UI -> Biến YOUTUBE_COOKIES -> File cookies.txt (>150 bytes)."""
+def _resolve_active_cookie_info() -> tuple[str | None, str]:
+    """Lấy đường dẫn và nguồn cookie ưu tiên: Web UI -> Render Secret File -> Biến YOUTUBE_COOKIES -> File cục bộ."""
     if os.path.exists(RUNTIME_COOKIE_PATH) and os.path.getsize(RUNTIME_COOKIE_PATH) > 150:
-        return RUNTIME_COOKIE_PATH
+        return RUNTIME_COOKIE_PATH, "web_ui"
+
+    if os.path.exists(SECRET_COOKIE_PATH) and os.path.getsize(SECRET_COOKIE_PATH) > 150:
+        try:
+            shutil.copyfile(SECRET_COOKIE_PATH, RUNTIME_COOKIE_PATH)
+            return RUNTIME_COOKIE_PATH, "render_secret_file"
+        except Exception:
+            return SECRET_COOKIE_PATH, "render_secret_file"
 
     env_ck = os.environ.get("YOUTUBE_COOKIES", "").strip()
-    if env_ck and "# Netscape" in env_ck and len(env_ck) > 150:
+    if env_ck and len(env_ck) > 150:
         try:
-            Path(RUNTIME_COOKIE_PATH).write_text(env_ck, encoding="utf-8")
-            return RUNTIME_COOKIE_PATH
+            if "\\n" in env_ck and "\n" not in env_ck:
+                env_ck = env_ck.replace("\\n", "\n")
+            if "# Netscape" not in env_ck:
+                env_ck = "# Netscape HTTP Cookie File\n" + env_ck
+            Path(RUNTIME_COOKIE_PATH).write_text(env_ck + "\n", encoding="utf-8")
+            return RUNTIME_COOKIE_PATH, "env_YOUTUBE_COOKIES"
         except Exception:
             pass
 
     if os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 150:
         try:
             shutil.copyfile(COOKIE_FILE, RUNTIME_COOKIE_PATH)
-            return RUNTIME_COOKIE_PATH
+            return RUNTIME_COOKIE_PATH, "local_file"
         except Exception:
-            return COOKIE_FILE
-    return None
+            return COOKIE_FILE, "local_file"
+    return None, "none"
+
+
+def _resolve_active_cookie_file() -> str | None:
+    path, _ = _resolve_active_cookie_info()
+    return path
+
+
+def get_cookie_status() -> dict[str, Any]:
+    path, source = _resolve_active_cookie_info()
+    size = os.path.getsize(path) if (path and os.path.exists(path)) else 0
+    return {
+        "active": bool(path and size > 150),
+        "source": source,
+        "size_bytes": size,
+        "last_yt_status": COOKIE_HEALTH["last_yt_status"],
+        "last_yt_used_cookie": COOKIE_HEALTH["last_yt_used_cookie"],
+        "last_yt_error": COOKIE_HEALTH["last_yt_error"],
+        "last_yt_checked_at": COOKIE_HEALTH["last_yt_checked_at"],
+    }
 
 
 def _get_ydl_opts_yt_fast(use_cookie: bool = True) -> dict[str, Any]:
@@ -347,6 +385,14 @@ def _extract_yt_direct_video(video_id: str, base_host: str) -> dict[str, Any] | 
                             if (v.get("url") and not is_hls_or_manifest(v.get("url"), v.get("protocol") or ""))
                             else best_fmt.get("url")
                         )
+                        COOKIE_HEALTH.update(
+                            {
+                                "last_yt_status": "ok",
+                                "last_yt_used_cookie": ck_mode,
+                                "last_yt_error": None,
+                                "last_yt_checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            }
+                        )
                         return {
                             "source": "youtube",
                             "id": v.get("id") or video_id,
@@ -359,6 +405,15 @@ def _extract_yt_direct_video(video_id: str, base_host: str) -> dict[str, Any] | 
                             "url": best_fmt.get("url"),
                         }
         except Exception as exc:
+            err_msg = str(exc)
+            COOKIE_HEALTH.update(
+                {
+                    "last_yt_status": "blocked" if "not a bot" in err_msg.lower() else "error",
+                    "last_yt_used_cookie": ck_mode,
+                    "last_yt_error": err_msg[:180],
+                    "last_yt_checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
             logger.warning(f"Direct video extract cookie={ck_mode} failed: {exc}")
     return None
 
@@ -807,6 +862,24 @@ def save_cookie_from_ui(token: str = Form(...), cookie_text: str = Form(...)):
         TRACK_ID_CACHE.clear()
     logger.info(f"Đã cập nhật YouTube Cookie mới qua Web UI ({len(cookie_text)} ký tự)!")
     return "<html><body style='background:#0f172a;color:#34d399;font-family:sans-serif;padding:40px'><h2>Đã lưu Cookie YouTube thành công & xóa Cache cũ!</h2><a href='/admin/cookie-ui' style='color:#38bdf8'>Quay lại</a></body></html>"
+
+
+@router.get("/api/admin/cookie-test")
+def test_youtube_cookie(pin: str = Query(..., description="Mã PIN Admin hoặc ADMIN_KEY")):
+    admin_pin = os.environ.get("ADMIN_PIN", "150309")
+    if pin.strip() not in (ADMIN_KEY, admin_pin):
+        raise HTTPException(status_code=401, detail="Sai mã PIN Admin")
+    st = get_cookie_status()
+    t0 = time.time()
+    # Test trực tiếp bằng 1 video YouTube phổ biến (Lofi/Nhạc nhẹ) để xác minh cookie sống hay bị chặn bot
+    res = _extract_yt_direct_video("jfKfPfyJRdk", "")
+    elapsed = round(time.time() - t0, 2)
+    return {
+        "ok": bool(res and res.get("url")),
+        "elapsed_sec": elapsed,
+        "tested_title": res.get("title") if res else None,
+        "cookie_status": get_cookie_status(),
+    }
 
 
 @router.get("/admin/cache")

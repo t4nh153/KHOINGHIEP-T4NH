@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 
@@ -311,6 +312,33 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 # ============================================================================
+# CHUẨN HÓA KÝ HIỆU HÓA HỌC SANG VĂN NÓI TỰ NHIÊN TIẾNG VIỆT CHO TTS
+# ============================================================================
+_SUBSCRIPT_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+
+
+def _normalize_chemistry_for_voice(text: str | None) -> str:
+    """Chuyển ký hiệu liên kết, mũi tên, nhiệt độ, kết tủa sang văn nói tự nhiên của giáo viên Hóa Việt Nam."""
+    if not text:
+        return ""
+    s = text.translate(_SUBSCRIPT_MAP)
+    # Phản ứng thuận nghịch / mũi tên
+    s = re.sub(r"\s*(?:⇌|⇄|<=>|<->)\s*", " phản ứng thuận nghịch tạo thành ", s)
+    s = re.sub(r"\s*(?:→|->|-->)\s*", " tạo thành ", s)
+    # Liên kết ba & nối đôi giữa các nhóm nguyên tử (vd: CH≡CH, CH2=CH-CH3, C=O, C=C)
+    s = re.sub(r"([A-Za-z0-9\)])\s*≡\s*([A-Za-z\(])", r"\1 nối ba \2", s)
+    s = re.sub(r"([A-Za-z0-9\)])\s*=\s*([A-Z\(])", r"\1 nối đôi \2", s)
+    # Liên kết đơn giữa hai nhóm hữu cơ (vd: CH3-CH2-OH, CH3-COO-C2H5) -> ngắt nhịp dấu phẩy cho TTS đọc tự nhiên
+    s = re.sub(r"((?:CH\d*|C\d*H\d*|COO|OH|NH\d*|CHO|COOH|Cl|Br|NO2|C6H5))\s*-\s*(?=[A-Z])", r"\1, ", s)
+    # Điều kiện & trạng thái
+    s = re.sub(r"\bt\s*°", "đun nóng", s, flags=re.IGNORECASE)
+    s = s.replace("↓", " kết tủa").replace("↑", " khí bay lên")
+    # Dọn khoảng trắng thừa
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    return s.strip()
+
+
+# ============================================================================
 # HÀM THỰC THI CÔNG CỤ TRÊN LUỒNG NỀN (THREAD-SAFE)
 # ============================================================================
 def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
@@ -405,18 +433,29 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
                     ensure_ascii=False,
                 )
             # Làm gọn dữ liệu trả về để LLM phản hồi giọng nói nhanh nhất
+            is_chem = (args.get("subject") == "hoa") or any(
+                k in str(args.get("query", "")).lower()
+                for k in ("hóa", "hoa", "este", "ester", "anken", "alkene", "ankin", "amin", "axit", "acid", "phản ứng", "công thức", "liên kết")
+            )
             compact = [
                 {
                     "title": r.get("title"),
                     "chapter": r.get("chapter"),
                     "doc_type": r.get("doc_type"),
                     "difficulty": r.get("difficulty"),
-                    "voice_summary": r.get("voice_summary"),
-                    "content": r.get("content"),
+                    "voice_summary": _normalize_chemistry_for_voice(r.get("voice_summary")) if is_chem else r.get("voice_summary"),
+                    "content": _normalize_chemistry_for_voice(r.get("content")) if is_chem else r.get("content"),
                 }
                 for r in results
             ]
-            return json.dumps({"found": len(compact), "items": compact}, ensure_ascii=False)
+            payload: dict[str, Any] = {"found": len(compact), "items": compact}
+            if is_chem:
+                payload["voice_instruction"] = (
+                    "Đọc công thức Hóa học hoàn toàn bằng văn nói tự nhiên tiếng Việt như giáo viên: "
+                    "gọi tên chất trước, đọc nối đôi là 'nối đôi', nối ba là 'nối ba', nối đơn ngắt nhịp bằng dấu phẩy, "
+                    "tuyệt đối không đọc dấu '=' là 'bằng' hay '-' là 'gạch ngang'."
+                )
+            return json.dumps(payload, ensure_ascii=False)
 
         if name == "luu_ket_qua_buoi_hoc":
             out = svc.record_study_session(

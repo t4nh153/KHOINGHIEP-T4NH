@@ -24,10 +24,10 @@ from pydantic import BaseModel
 
 try:
     from src.mcp_ws_bridge import BRIDGE_STATUS, MCP_TOOLS, run_mcp_bridge_forever
-    from src.music_router import get_cache_size, router as music_router
+    from src.music_router import get_cache_size, get_cookie_status, router as music_router
 except ModuleNotFoundError:
     from mcp_ws_bridge import BRIDGE_STATUS, MCP_TOOLS, run_mcp_bridge_forever  # type: ignore
-    from music_router import get_cache_size, router as music_router  # type: ignore
+    from music_router import get_cache_size, get_cookie_status, router as music_router  # type: ignore
 
 load_dotenv()
 
@@ -151,29 +151,53 @@ app.add_middleware(
 app.include_router(music_router)
 
 
-@app.get("/")
+def _get_active_devices_summary() -> dict[str, int]:
+    master_online = 1 if BRIDGE_STATUS.get("connected") else 0
+    approved_total = sum(1 for x in _mcp_registry.values() if x.get("status") == "approved")
+    customer_running = sum(
+        1
+        for rid, item in _mcp_registry.items()
+        if item.get("status") == "approved"
+        and _active_tasks.get(rid)
+        and not _active_tasks[rid]["task"].done()
+    )
+    return {
+        "master_online": master_online,
+        "approved_customers": approved_total,
+        "running_customers": customer_running,
+        "total_active_devices": master_online + customer_running,
+    }
+
+
+@app.api_route("/", methods=["GET", "HEAD"])
 def home():
     _ensure_mcp_task_running()
+    dev_summary = _get_active_devices_summary()
     return {
         "status": "online",
         "brand": "LUMI AI Tutor",
         "developer": "DinhTuanAnh",
         "contact": "https://www.facebook.com/dinht4nh",
         "mcp_bridge": BRIDGE_STATUS,
+        "active_devices": dev_summary,
+        "cookie_status": get_cookie_status(),
         "registered_tools": [t["name"] for t in MCP_TOOLS],
         "pending_mcp_requests": sum(1 for x in _mcp_registry.values() if x.get("status") == "pending"),
-        "approved_mcp_devices": sum(1 for x in _mcp_registry.values() if x.get("status") == "approved"),
+        "approved_mcp_devices": dev_summary["approved_customers"],
         "cached_songs": get_cache_size(),
     }
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     _ensure_mcp_task_running()
+    dev_summary = _get_active_devices_summary()
     return {
         "status": "ok",
         "brand": "LUMI",
         "mcp_connected": BRIDGE_STATUS["connected"],
+        "active_devices": dev_summary["total_active_devices"],
+        "cookie_active": get_cookie_status()["active"],
         "total_tool_calls": BRIDGE_STATUS.get("total_tool_calls", 0),
         "cached_songs": get_cache_size(),
     }
@@ -272,10 +296,13 @@ def admin_overview(pin: str = Query(..., description="Mã PIN 6 chữ số Admin
         reverse=True,
     )
 
+    dev_summary = _get_active_devices_summary()
     return {
         "status": "ok",
         "developer": "DinhTuanAnh",
         "mcp_bridge": BRIDGE_STATUS,
+        "active_devices": dev_summary,
+        "cookie_status": get_cookie_status(),
         "cached_songs": get_cache_size(),
         "tools": [{"name": t["name"], "description": t["description"][:115]} for t in MCP_TOOLS],
         "master_device": {
