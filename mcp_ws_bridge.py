@@ -402,111 +402,196 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 # ============================================================================
-# BỘ BIÊN DỊCH KÝ HIỆU TOÁN - LÝ - HÓA SANG VĂN NÓI TỰ NHIÊN TIẾNG VIỆT CHO TTS
+# BỘ BIÊN DỊCH TỔNG QUÁT MỌI CÔNG THỨC HÓA - TOÁN - LÝ SANG VĂN NÓI TIẾNG VIỆT
 # ============================================================================
 _SUBSCRIPT_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 
-_VN_DIGIT_WORDS = {
-    "0": "không", "1": "một", "2": "hai", "3": "ba", "4": "bốn",
-    "5": "năm", "6": "sáu", "7": "bảy", "8": "tám", "9": "chín",
-    "10": "mười", "11": "mười một", "12": "mười hai", "14": "mười bốn",
-    "16": "mười sáu", "17": "mười bảy", "18": "mười tám", "22": "hai mươi hai",
-    "31": "ba mươi mốt", "33": "ba mươi ba", "35": "ba mươi lăm",
+# Toàn bộ nguyên tố phổ thông THPT + ký hiệu gốc hữu cơ R -> phát âm tiếng Việt tự nhiên
+_ELEMENT_TO_VOICE: dict[str, str] = {
+    # 2 ký tự (khớp ưu tiên trước)
+    "Na": "Nờ A", "Mg": "Mờ Gờ", "Al": "A Lờ", "Si": "Ét I", "Cl": "Cờ Lo",
+    "Ca": "Cê A", "Cr": "Cờ Rờ", "Mn": "Mờ Nờ", "Fe": "Ép E", "Cu": "Cê U",
+    "Zn": "Zét Nờ", "Br": "Bờ Rôm", "Ag": "A Gờ", "Ba": "Bê A", "Pb": "Pê Bê",
+    "Hg": "Hát Gờ", "Au": "A U", "Li": "Lờ I", "Be": "Bê E", "Ne": "Nờ E",
+    "Ar": "A Rờ", "Ni": "Nờ I", "Sn": "Ét Nờ", "Pt": "Pê Tê", "He": "Hê Li",
+    "Co": "Cô Ban", "As": "A Sen", "Sr": "Ét Rờ", "Cs": "Xê Si", "Ra": "Ra Đi",
+    # 1 ký tự
+    "H": "Hát", "C": "Cê", "N": "Nờ", "O": "Ô", "S": "Ét", "P": "Pê",
+    "F": "Ép", "I": "I", "K": "Ca", "B": "Bê", "R": "Rờ",
 }
 
-# Các công thức phân tử phổ thông THPT -> văn nói chuẩn tiếng Việt (ưu tiên khớp dài trước)
-_CHEM_FORMULA_TO_VOICE: list[tuple[str, str]] = [
-    ("C12H22O11", "Cê mười hai, Hát hai mươi hai, Ô mười một"),
-    ("CH3COOC2H5", "Cê hát ba, Cê Ô Ô, Cê hai hát năm"),
-    ("CH3COOCH3", "Cê hát ba, Cê Ô Ô, Cê hát ba"),
-    ("HCOOC2H5", "Hát Cê Ô Ô, Cê hai hát năm"),
-    ("HCOOCH3", "Hát Cê Ô Ô, Cê hát ba"),
-    ("Al2(SO4)3", "A Lờ hai, Ét Ô bốn ba lần"),
-    ("Fe2(SO4)3", "Ép E hai, Ét Ô bốn ba lần"),
-    ("Ca(HCO3)2", "Cê A, Hát Cê Ô ba hai lần"),
-    ("Ba(HCO3)2", "Bê A, Hát Cê Ô ba hai lần"),
-    ("Mg(HCO3)2", "Mờ Gờ, Hát Cê Ô ba hai lần"),
-    ("Fe(NO3)3", "Ép E, Nờ Ô ba ba lần"),
-    ("Fe(NO3)2", "Ép E, Nờ Ô ba hai lần"),
-    ("Cu(NO3)2", "Cê U, Nờ Ô ba hai lần"),
-    ("Ca(OH)2", "Cê A, Ô Hát hai lần"),
-    ("Ba(OH)2", "Bê A, Ô Hát hai lần"),
-    ("Fe(OH)3", "Ép E, Ô Hát ba lần"),
-    ("Fe(OH)2", "Ép E, Ô Hát hai lần"),
-    ("Al(OH)3", "A Lờ, Ô Hát ba lần"),
-    ("Cu(OH)2", "Cê U, Ô Hát hai lần"),
-    ("Mg(OH)2", "Mờ Gờ, Ô Hát hai lần"),
-    ("Zn(OH)2", "Zét Nờ, Ô Hát hai lần"),
-    ("C6H12O6", "Cê sáu, Hát mười hai, Ô sáu"),
-    ("C6H10O5", "Cê sáu, Hát mười, Ô năm"),
-    ("CH3COOH", "Cê hát ba, Cê Ô Ô Hát"),
-    ("CH3CHO", "Cê hát ba, Cê Hát Ô"),
-    ("C2H5OH", "Cê hai hát năm Ô Hát"),
-    ("CH3OH", "Cê hát ba Ô Hát"),
-    ("C6H5OH", "Cê sáu hát năm Ô Hát"),
-    ("C6H5NH2", "Cê sáu hát năm Nờ Hát hai"),
-    ("CH3NH2", "Cê hát ba Nờ Hát hai"),
-    ("NH4NO3", "Nờ Hát bốn Nờ Ô ba"),
-    ("NH4Cl", "Nờ Hát bốn Cờ Lo"),
-    ("NaHCO3", "Nờ A Hát Cê Ô ba"),
-    ("Na2CO3", "Nờ A hai Cê Ô ba"),
-    ("Na2SO4", "Nờ A hai Ét Ô bốn"),
-    ("K2SO4", "Ca hai Ét Ô bốn"),
-    ("KMnO4", "Ca Mờ Nờ Ô bốn"),
-    ("K2Cr2O7", "Ca hai Cờ Rờ hai Ô bảy"),
-    ("H2SO4", "Hát hai Ét Ô bốn"),
-    ("H3PO4", "Hát ba Pê Ô bốn"),
-    ("BaSO4", "Bê A Ét Ô bốn"),
-    ("CaSO4", "Cê A Ét Ô bốn"),
-    ("CuSO4", "Cê U Ét Ô bốn"),
-    ("FeSO4", "Ép E Ét Ô bốn"),
-    ("ZnSO4", "Zét Nờ Ét Ô bốn"),
-    ("MgSO4", "Mờ Gờ Ét Ô bốn"),
-    ("CaCO3", "Cê A Cê Ô ba"),
-    ("BaCO3", "Bê A Cê Ô ba"),
-    ("AgNO3", "A Gờ Nờ Ô ba"),
-    ("BaCl2", "Bê A Cờ Lo hai"),
-    ("CaCl2", "Cê A Cờ Lo hai"),
-    ("MgCl2", "Mờ Gờ Cờ Lo hai"),
-    ("ZnCl2", "Zét Nờ Cờ Lo hai"),
-    ("CuCl2", "Cê U Cờ Lo hai"),
-    ("FeCl3", "Ép E Cờ Lo ba"),
-    ("FeCl2", "Ép E Cờ Lo hai"),
-    ("AlCl3", "A Lờ Cờ Lo ba"),
-    ("Al2O3", "A Lờ hai Ô ba"),
-    ("Fe2O3", "Ép E hai Ô ba"),
-    ("Fe3O4", "Ép E ba Ô bốn"),
-    ("HNO3", "Hát Nờ Ô ba"),
-    ("NaOH", "Nờ A Ô Hát"),
-    ("NaCl", "Nờ A Cờ Lo"),
-    ("AgCl", "A Gờ Cờ Lo"),
-    ("C2H4", "Cê hai hát bốn"),
-    ("C2H2", "Cê hai hát hai"),
-    ("C6H6", "Cê sáu hát sáu"),
-    ("HCl", "Hát Cờ Lo"),
-    ("KOH", "Ca Ô Hát"),
-    ("CaO", "Cê A Ô"),
-    ("CuO", "Cê U Ô"),
-    ("FeO", "Ép E Ô"),
-    ("MgO", "Mờ Gờ Ô"),
-    ("ZnO", "Zét Nờ Ô"),
-    ("CO2", "Cê Ô hai"),
-    ("SO2", "Ét Ô hai"),
-    ("NO2", "Nờ Ô hai"),
-    ("H2O", "Hát hai Ô"),
-    ("NH3", "Nờ Hát ba"),
-    ("CH4", "Cê Hát bốn"),
-    ("H2S", "Hát hai Ét"),
-    ("Cl2", "Cờ Lo hai"),
-    ("Br2", "Bờ Rôm hai"),
-    ("O2", "Ô hai"),
-    ("H2", "Hát hai"),
-    ("N2", "Nờ hai"),
-]
+_TWO_CHAR_ELS = {k for k in _ELEMENT_TO_VOICE if len(k) == 2}
+_ONE_CHAR_ELS = {k for k in _ELEMENT_TO_VOICE if len(k) == 1}
+# Từ ngắn tiếng Anh/Việt dễ trùng ký hiệu 2 nguyên tố -> bỏ qua nếu đứng độc lập không có số/dấu
+_COMMON_NON_CHEM_WORDS = {
+    "In", "No", "As", "He", "Co", "Ca", "Ba", "Be", "Bi", "La", "Ra", "Ta", "Na",
+    "Ho", "Bo", "Po", "So", "To", "Do", "Go", "On", "Of", "Or", "If", "Is", "It",
+    "An", "Am", "At", "By", "My", "We", "Me", "Us", "Up", "OK", "AI", "PC", "TV",
+    "VN", "US", "UK", "CH", "NH", "PH", "OH", "CO", "NO", "SO", "SI", "AC", "DC",
+    "THPT", "GDPT", "LUMI", "HTML", "HTTP", "HTTPS", "JSON", "WIFI", "MQTT", "USB",
+    "IPS", "LCD", "LED", "CPU", "RAM", "ROM", "NVS", "API", "RAG", "MCP", "TTS",
+    "PIN", "URL", "VOV", "BBC", "MP3", "AAC", "WAV", "PDF", "STL", "CAD", "PLA",
+}
+
+
+def _num_to_vn(n_str: str) -> str:
+    """Chuyển số nguyên dương (1..99) sang chữ đọc tiếng Việt tự nhiên."""
+    try:
+        n = int(n_str)
+    except ValueError:
+        return n_str
+    ones = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"]
+    if n < 10:
+        return ones[n]
+    if n < 20:
+        u = n % 10
+        if u == 0:
+            return "mười"
+        if u == 5:
+            return "mười lăm"
+        return f"mười {ones[u]}"
+    if n < 100:
+        t, u = divmod(n, 10)
+        if u == 0:
+            return f"{ones[t]} mươi"
+        if u == 1:
+            return f"{ones[t]} mươi mốt"
+        if u == 5:
+            return f"{ones[t]} mươi lăm"
+        return f"{ones[t]} mươi {ones[u]}"
+    return n_str
+
+
+def _parse_single_chem_segment(seg: str) -> list[str] | None:
+    """Phân tích 1 phân đoạn công thức hóa học (có thể chứa ngoặc, chỉ số, dấu phẩy R') -> danh sách âm đọc."""
+    i = 0
+    n = len(seg)
+    parts: list[str] = []
+    el_count = 0
+    has_digit_or_paren = False
+
+    while i < n:
+        ch = seg[i]
+        if ch == "(":
+            # Tìm ngoặc đóng khớp
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if seg[j] == "(":
+                    depth += 1
+                elif seg[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                return None
+            inner = seg[i + 1 : j - 1]
+            inner_parts = _parse_single_chem_segment(inner)
+            if not inner_parts:
+                return None
+            # Kiểm tra chỉ số ngay sau ngoặc đóng, vd (SO4)3 -> "... ba lần"
+            k = j
+            while k < n and seg[k].isdigit():
+                k += 1
+            mult = seg[j:k]
+            group_text = " ".join(inner_parts)
+            if mult:
+                parts.append(f"{group_text} {_num_to_vn(mult)} lần")
+                has_digit_or_paren = True
+            else:
+                parts.append(group_text)
+            el_count += 2
+            has_digit_or_paren = True
+            i = k
+            continue
+
+        if ch == "'":
+            if not parts:
+                return None
+            parts[-1] = parts[-1] + " phẩy"
+            has_digit_or_paren = True
+            i += 1
+            continue
+
+        # Khớp nguyên tố 2 ký tự trước
+        if i + 1 < n and seg[i : i + 2] in _TWO_CHAR_ELS:
+            el = seg[i : i + 2]
+            i += 2
+        elif ch in _ONE_CHAR_ELS:
+            el = ch
+            i += 1
+        else:
+            return None
+
+        el_count += 1
+        j = i
+        while j < n and seg[j].isdigit():
+            j += 1
+        num = seg[i:j]
+        i = j
+        if num:
+            has_digit_or_paren = True
+            parts.append(f"{_ELEMENT_TO_VOICE[el]} {_num_to_vn(num)}")
+        else:
+            parts.append(_ELEMENT_TO_VOICE[el])
+
+    if el_count == 0:
+        return None
+    if not has_digit_or_paren and el_count < 2:
+        return None
+    return parts
+
+
+def _speak_any_chem_formula(token: str) -> str | None:
+    """Chuyển BẤT KỲ công thức vô cơ/hữu cơ nào (kể cả có hệ số đầu, nối đơn/đôi/ba, ngoặc) sang văn nói."""
+    if not token or token in _COMMON_NON_CHEM_WORDS:
+        return None
+    # Tách hệ số đứng đầu (vd: 2HCl -> coef="2", body="HCl")
+    m = re.match(r"^(\d*)(.+)$", token)
+    if not m:
+        return None
+    coef, body = m.group(1), m.group(2)
+    if body in _COMMON_NON_CHEM_WORDS:
+        return None
+    # Bỏ qua nếu toàn chữ hoa dài giống từ viết tắt không có số/ngoặc/nối (vd: CO, NO đã chặn; tránh đụng từ lạ)
+    if len(body) <= 2 and body.isalpha() and not coef:
+        # Chỉ nhận 1 số công thức 2 chữ quen thuộc không trùng từ phổ thông
+        if body not in ("HF", "HI", "KF", "KI"):
+            return None
+
+    # Tách theo dấu liên kết hóa học: =, ≡, -
+    raw_pieces = re.split(r"([=≡\-])", body)
+    if len(raw_pieces) == 1:
+        # Không có dấu liên kết -> parse nguyên khối
+        parsed = _parse_single_chem_segment(body)
+        if not parsed:
+            return None
+        spoken = " ".join(parsed)
+    else:
+        spoken_chunks: list[str] = []
+        for piece in raw_pieces:
+            if piece == "=":
+                spoken_chunks.append("nối đôi")
+            elif piece == "≡":
+                spoken_chunks.append("nối ba")
+            elif piece == "-":
+                spoken_chunks.append(",")
+            else:
+                if not piece:
+                    return None
+                parsed = _parse_single_chem_segment(piece)
+                if not parsed:
+                    return None
+                spoken_chunks.append(" ".join(parsed))
+        spoken = " ".join(spoken_chunks).replace(" , ", ", ")
+
+    return f"{coef} {spoken}".strip() if coef else spoken
+
 
 # Từ điển phiên âm danh pháp Hóa học GDPT 2018 sang cách đọc tự nhiên tiếng Việt cho TTS
 _IUPAC_TO_VI_VOICE: list[tuple[str, str]] = [
     ("carboxylic acid", "a-xít các-bô-xy-lích"),
+    ("axit carboxylic", "a-xít các-bô-xy-lích"),
+    ("carboxylic", "các-bô-xy-lích"),
     ("amino acid", "a-mi-nô a-xít"),
     ("ethyl acetate", "ê-tyl a-xê-tát"),
     ("methyl acetate", "mê-tyl a-xê-tát"),
@@ -557,43 +642,52 @@ _IUPAC_TO_VI_VOICE: list[tuple[str, str]] = [
     ("ethane", "ê-tan"),
     ("propane", "prô-pan"),
     ("butane", "bu-tan"),
+    ("stearin", "xti-a-rin"),
+    ("palmitin", "pan-mi-tin"),
+    ("olein", "ô-lê-in"),
 ]
+
+_CHEM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9À-ỹ])(\d*[A-Z\(][A-Za-z0-9\(\)'=≡\-]{1,40})(?![A-Za-z0-9À-ỹ])")
 
 
 def _normalize_stem_for_voice(text: str | None, subject: str | None = None) -> str:
-    """Chuyển ký hiệu Toán - Lý - Hóa & danh pháp IUPAC sang văn nói tiếng Việt tự nhiên cho TTS."""
+    """Chuyển TẤT CẢ công thức Hóa - Toán - Lý & danh pháp IUPAC sang văn nói tiếng Việt tự nhiên cho TTS."""
     if not text:
         return ""
     s = text.translate(_SUBSCRIPT_MAP)
 
-    # 1. Phản ứng & liên kết Hóa học (chỉ chạy cho Hóa hoặc tổng hợp; tránh đụng dấu '=' của Toán/Lý)
+    # 1. Phản ứng & công thức Hóa học TỔNG QUÁT (bất kỳ công thức nào!)
     if subject in (None, "", "hoa"):
         s = re.sub(r"\s*(?:⇌|⇄|<=>|<->)\s*", " phản ứng thuận nghịch tạo thành ", s)
         s = re.sub(r"\s*(?:→|->|-->)\s*", " tạo thành ", s)
-        s = re.sub(r"([A-Za-z0-9\)])≡([A-Za-z\(])", r"\1 nối ba \2", s)
-        s = re.sub(r"([A-Za-z0-9\)])=([A-Z\(])", r"\1 nối đôi \2", s)
-        s = re.sub(r"((?:CH\d*|C\d*H\d*|COO|OH|NH\d*|CHO|COOH|Cl|Br|NO2|C6H5))-([A-Z])", r"\1, \2", s)
         s = re.sub(r"\bt\s*°", "đun nóng", s, flags=re.IGNORECASE)
         s = s.replace("↓", " kết tủa").replace("↑", " khí bay lên")
 
-        for formula, spoken in _CHEM_FORMULA_TO_VOICE:
-            s = re.sub(
-                rf"(?<![A-Za-z])(\d*){re.escape(formula)}(?![A-Za-z0-9])",
-                lambda m, sp=spoken: (f"{m.group(1)} {sp}" if m.group(1) else sp),
-                s,
-            )
+        def _replace_chem_tok(m: re.Match) -> str:
+            tok = m.group(1)
+            # Cắt dấu gạch ngang thừa ở cuối nếu có
+            trail = ""
+            while tok.endswith("-"):
+                tok = tok[:-1]
+                trail += "-"
+            spoken = _speak_any_chem_formula(tok)
+            return (spoken + trail) if spoken else m.group(0)
+
+        s = _CHEM_TOKEN_RE.sub(_replace_chem_tok, s)
+
         for en_term, vi_spoken in _IUPAC_TO_VI_VOICE:
             s = re.sub(rf"\b{re.escape(en_term)}\b", vi_spoken, s, flags=re.IGNORECASE)
     else:
         s = re.sub(r"\s*(?:→|->)\s*", " tiến tới ", s)
 
-    # 3. Ký hiệu Toán học & Vật lý sang văn nói tiếng Việt
+    # 2. Ký hiệu Toán học & Vật lý sang văn nói tiếng Việt
     s = s.replace("m/s²", " mét trên giây bình phương").replace("m/s^2", " mét trên giây bình phương")
+    s = s.replace("m/s", " mét trên giây")
     s = s.replace("J/(kg·K)", " jun trên ki-lô-gam ken-vin").replace("J/kg.K", " jun trên ki-lô-gam ken-vin")
     s = s.replace("kW·h", " ki-lô-oát giờ").replace("kWh", " ki-lô-oát giờ")
     s = s.replace("°C", " độ C").replace("MeV", " mê-ga ê-léc-trôn vôn")
+    s = re.sub(r"\^(\d+)", lambda m: " bình phương" if m.group(1) == "2" else (" lập phương" if m.group(1) == "3" else f" mũ {_num_to_vn(m.group(1))}"), s)
     s = s.replace("²", " bình phương").replace("³", " lập phương")
-    s = s.replace("^2", " bình phương").replace("^3", " lập phương")
     s = s.replace("∛", "căn bậc ba của ").replace("√", "căn bậc hai của ")
     s = s.replace("∫", "tích phân ").replace("∑", "tổng xích-ma ")
     s = s.replace("±", " cộng trừ ").replace("≤", " nhỏ hơn hoặc bằng ").replace("≥", " lớn hơn hoặc bằng ")
