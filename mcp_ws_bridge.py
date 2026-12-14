@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 import websockets
@@ -22,23 +23,31 @@ try:
     from src.music_router import extract_music, fast_prepare_song
     from src.supabase_service import SupabaseTutorService
     from src.utility_tools import (
+        get_career_guidance,
         get_football_scores,
         get_lottery_results,
         get_thpt_exam_countdown,
+        get_vietnam_calendar,
         get_vietnam_news,
         get_weather_forecast,
+        lookup_literature_or_english,
         manage_alarms,
+        play_millionaire_quiz,
     )
 except ModuleNotFoundError:
     from music_router import extract_music, fast_prepare_song  # type: ignore
     from supabase_service import SupabaseTutorService  # type: ignore
     from utility_tools import (  # type: ignore
+        get_career_guidance,
         get_football_scores,
         get_lottery_results,
         get_thpt_exam_countdown,
+        get_vietnam_calendar,
         get_vietnam_news,
         get_weather_forecast,
+        lookup_literature_or_english,
         manage_alarms,
+        play_millionaire_quiz,
     )
 
 logger = logging.getLogger("xiaozhi-mcp-bridge")
@@ -398,6 +407,98 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "tu_van_huong_nghiep_thpt",
+        "description": (
+            "Tư vấn hướng nghiệp, chọn tổ hợp khối thi THPT (A00, A01, B00, C00, D01, D07), "
+            "gợi ý ngành đại học tiềm năng và trường tham khảo theo sở thích và mục tiêu điểm số."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "to_hop": {
+                    "type": "string",
+                    "description": "Khối/tổ hợp muốn hỏi nếu có (ví dụ: 'A00', 'A01', 'B00', 'D01', 'C00', 'D07')",
+                },
+                "so_thich": {
+                    "type": "string",
+                    "description": "Sở thích hoặc thế mạnh môn học của học sinh (ví dụ: 'thích lập trình và Vật lý', 'thích ngành Y')",
+                },
+                "muc_tieu_diem": {
+                    "type": "string",
+                    "description": "Mục tiêu điểm số (ví dụ: '25-27 điểm')",
+                },
+            },
+        },
+    },
+    {
+        "name": "tro_choi_ai_la_trieu_phu",
+        "description": (
+            "Chơi trò chơi đố vui 'Ai là triệu phú' phiên bản ôn thi THPT (Toán, Lý, Hóa, Sử-Địa, Văn-Anh) "
+            "có chấm điểm và giải thích ngắn gọn."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["bat_dau", "cau_tiep", "tra_loi"],
+                    "description": "'bat_dau' mở lượt chơi mới, 'cau_tiep' lấy câu tiếp theo, 'tra_loi' chấm đáp án học sinh chọn",
+                    "default": "bat_dau",
+                },
+                "mon_hoc": {
+                    "type": "string",
+                    "enum": ["tong_hop", "toan", "ly", "hoa", "su_dia", "van_anh"],
+                    "description": "Môn muốn chơi (mặc định 'tong_hop')",
+                    "default": "tong_hop",
+                },
+                "dap_an": {
+                    "type": "string",
+                    "description": "Đáp án học sinh chọn ('A', 'B', 'C' hoặc 'D') khi action='tra_loi'",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "xem_lich_van_nien",
+        "description": (
+            "Xem Lịch vạn niên Việt Nam: ngày Dương lịch, quy đổi chính xác sang ngày tháng năm Âm lịch (Can Chi) "
+            "và kiểm tra ngày lễ, ngày kỷ niệm lịch sử Việt Nam."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ngay_duong": {
+                    "type": "string",
+                    "description": "Ngày Dương lịch muốn tra định dạng YYYY-MM-DD (bỏ trống để xem hôm nay)",
+                }
+            },
+        },
+    },
+    {
+        "name": "tra_cuu_van_anh_thpt",
+        "description": (
+            "Tóm tắt nội dung & nghệ thuật các tác phẩm Ngữ văn THPT trọng tâm (Tây Tiến, Việt Bắc, Đất Nước, Sóng, Vợ nhặt...) "
+            "hoặc tra từ điển Tiếng Anh học thuật (phát âm, từ loại, nghĩa và ví dụ thi THPT)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "loai": {
+                    "type": "string",
+                    "enum": ["ngu_van", "tieng_anh"],
+                    "description": "'ngu_van' để tóm tắt tác phẩm Ngữ văn; 'tieng_anh' để tra từ điển Tiếng Anh",
+                    "default": "ngu_van",
+                },
+                "tu_khoa": {
+                    "type": "string",
+                    "description": "Tên tác phẩm Ngữ văn (ví dụ: 'Tây Tiến', 'Vợ nhặt') hoặc từ Tiếng Anh cần tra (ví dụ: 'sustainable')",
+                },
+            },
+            "required": ["loai", "tu_khoa"],
+        },
+    },
 ]
 
 
@@ -649,14 +750,32 @@ _IUPAC_TO_VI_VOICE: list[tuple[str, str]] = [
 
 _CHEM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9À-ỹ])(\d*[A-Z\(][A-Za-z0-9\(\)'=≡\-]{1,40})(?![A-Za-z0-9À-ỹ])")
 
+# Nạp toàn bộ 257 công thức -> Tên quốc tế IUPAC từ bảng danh pháp chuẩn THPT GDPT 2018
+_FORMULA_TO_IUPAC: dict[str, str] = {}
+for _cand_iupac in (
+    Path(__file__).resolve().parent / "iupac_table.json",
+    Path(__file__).resolve().parent.parent / "src" / "iupac_table.json",
+):
+    if _cand_iupac.exists():
+        try:
+            _loaded = json.loads(_cand_iupac.read_text(encoding="utf-8"))
+            if isinstance(_loaded.get("formula_to_iupac"), dict):
+                _FORMULA_TO_IUPAC = _loaded["formula_to_iupac"]
+                break
+        except Exception:
+            pass
+
 
 def _normalize_stem_for_voice(text: str | None, subject: str | None = None) -> str:
-    """Chuyển TẤT CẢ công thức Hóa - Toán - Lý & danh pháp IUPAC sang văn nói tiếng Việt tự nhiên cho TTS."""
+    """Chuyển công thức Hóa học sang TÊN QUỐC TẾ IUPAC (257 chất GDPT 2018 + fallback tổng quát)
+    và chuyển ký hiệu Toán - Lý sang văn nói tự nhiên cho loa TTS.
+    (Màn hình ESP32 sẽ tự động ánh xạ ngược Tên quốc tế -> Công thức phân tử Kiểu A!)
+    """
     if not text:
         return ""
     s = text.translate(_SUBSCRIPT_MAP)
 
-    # 1. Phản ứng & công thức Hóa học TỔNG QUÁT (bất kỳ công thức nào!)
+    # 1. Phản ứng & công thức Hóa học -> Ưu tiên đổi sang TÊN QUỐC TẾ IUPAC chuẩn GDPT 2018
     if subject in (None, "", "hoa"):
         s = re.sub(r"\s*(?:⇌|⇄|<=>|<->)\s*", " phản ứng thuận nghịch tạo thành ", s)
         s = re.sub(r"\s*(?:→|->|-->)\s*", " tạo thành ", s)
@@ -665,40 +784,167 @@ def _normalize_stem_for_voice(text: str | None, subject: str | None = None) -> s
 
         def _replace_chem_tok(m: re.Match) -> str:
             tok = m.group(1)
-            # Cắt dấu gạch ngang thừa ở cuối nếu có
             trail = ""
             while tok.endswith("-"):
                 tok = tok[:-1]
                 trail += "-"
+            # Tách hệ số đứng đầu (vd: 2HCl -> coef="2", body="HCl")
+            mc = re.match(r"^(\d*)(.+)$", tok)
+            if mc:
+                coef, body = mc.group(1), mc.group(2)
+                # Ưu tiên khớp chính xác trong bảng 257 chất quốc tế GDPT 2018
+                iupac = _FORMULA_TO_IUPAC.get(body) or _FORMULA_TO_IUPAC.get(body.replace("-", ""))
+                if iupac:
+                    return (f"{coef} {iupac}" if coef else iupac) + trail
+            # Fallback cho công thức ngoài bảng 257 chất
             spoken = _speak_any_chem_formula(tok)
             return (spoken + trail) if spoken else m.group(0)
 
         s = _CHEM_TOKEN_RE.sub(_replace_chem_tok, s)
-
-        for en_term, vi_spoken in _IUPAC_TO_VI_VOICE:
-            s = re.sub(rf"\b{re.escape(en_term)}\b", vi_spoken, s, flags=re.IGNORECASE)
     else:
         s = re.sub(r"\s*(?:→|->)\s*", " tiến tới ", s)
 
-    # 2. Ký hiệu Toán học & Vật lý sang văn nói tiếng Việt
-    s = s.replace("m/s²", " mét trên giây bình phương").replace("m/s^2", " mét trên giây bình phương")
-    s = s.replace("m/s", " mét trên giây")
-    s = s.replace("J/(kg·K)", " jun trên ki-lô-gam ken-vin").replace("J/kg.K", " jun trên ki-lô-gam ken-vin")
-    s = s.replace("kW·h", " ki-lô-oát giờ").replace("kWh", " ki-lô-oát giờ")
-    s = s.replace("°C", " độ C").replace("MeV", " mê-ga ê-léc-trôn vôn")
-    s = re.sub(r"\^(\d+)", lambda m: " bình phương" if m.group(1) == "2" else (" lập phương" if m.group(1) == "3" else f" mũ {_num_to_vn(m.group(1))}"), s)
+    # 2. Ký hiệu Toán học, Hàm số & Đơn vị Vật lý sang văn nói tiếng Việt tự nhiên (để loa đọc mượt & LCD đổi lại chuẩn SGK)
+    # 2a. Đơn vị phức hợp & tiền tố SI (dài trước ngắn sau)
+    _unit_repls = [
+        ("J/(kg·K)", " jun trên ki-lô-gam ken-vin"),
+        ("J/(kg.K)", " jun trên ki-lô-gam ken-vin"),
+        ("J/kg.K", " jun trên ki-lô-gam ken-vin"),
+        ("J/(mol·K)", " jun trên mol ken-vin"),
+        ("J/kg", " jun trên ki-lô-gam"),
+        ("m/s²", " mét trên giây bình phương"),
+        ("m/s^2", " mét trên giây bình phương"),
+        ("cm/s²", " xăng-ti-mét trên giây bình phương"),
+        ("cm/s^2", " xăng-ti-mét trên giây bình phương"),
+        ("m/s", " mét trên giây"),
+        ("cm/s", " xăng-ti-mét trên giây"),
+        ("km/h", " ki-lô-mét trên giờ"),
+        ("rad/s", " ra-đi-an trên giây"),
+        ("kg/m³", " ki-lô-gam trên mét khối"),
+        ("kg/m^3", " ki-lô-gam trên mét khối"),
+        ("g/cm³", " gam trên xăng-ti-mét khối"),
+        ("g/mol", " gam trên mol"),
+        ("mol/L", " mol trên lít"),
+        ("N/m²", " niu-tơn trên mét vuông"),
+        ("N/m", " niu-tơn trên mét"),
+        ("N·m", " niu-tơn mét"),
+        ("N/C", " niu-tơn trên cu-lông"),
+        ("V/m", " vôn trên mét"),
+        ("W/m²", " oát trên mét vuông"),
+        ("kW·h", " ki-lô-oát giờ"),
+        ("kWh", " ki-lô-oát giờ"),
+        ("MeV", " mê-ga ê-léc-trôn vôn"),
+        ("keV", " ki-lô ê-léc-trôn vôn"),
+        ("GeV", " gi-ga ê-léc-trôn vôn"),
+        ("eV", " ê-léc-trôn vôn"),
+        ("mmHg", " mi-li-mét thủy ngân"),
+        ("kPa", " ki-lô pát-xcan"),
+        ("atm", " át-mốt-phe"),
+        ("μC", " mi-crô cu-lông"),
+        ("nC", " na-nô cu-lông"),
+        ("pC", " pi-cô cu-lông"),
+        ("mC", " mi-li cu-lông"),
+        ("μF", " mi-crô fa-ra"),
+        ("nF", " na-nô fa-ra"),
+        ("pF", " pi-cô fa-ra"),
+        ("mF", " mi-li fa-ra"),
+        ("mH", " mi-li hen-ry"),
+        ("μH", " mi-crô hen-ry"),
+        ("mA", " mi-li am-pe"),
+        ("μA", " mi-crô am-pe"),
+        ("kV", " ki-lô vôn"),
+        ("mV", " mi-li vôn"),
+        ("kΩ", " ki-lô ôm"),
+        ("MΩ", " mê-ga ôm"),
+        ("GHz", " gi-ga héc"),
+        ("MHz", " mê-ga héc"),
+        ("kHz", " ki-lô héc"),
+        ("Hz", " héc"),
+        ("MW", " mê-ga oát"),
+        ("kW", " ki-lô oát"),
+        ("mW", " mi-li oát"),
+        ("MJ", " mê-ga jun"),
+        ("kJ", " ki-lô jun"),
+        ("mT", " mi-li tét-la"),
+        ("Wb", " vê-be"),
+        ("°C", " độ C"),
+        ("°F", " độ F"),
+    ]
+    for sym, spoken in _unit_repls:
+        s = s.replace(sym, spoken)
+
+    # 2b. Hàm số, đạo hàm, lượng giác, logarit, tổ hợp, giai thừa
+    s = re.sub(r"\bf''\s*\(\s*x\s*\)", "ép hai phẩy x ", s)
+    s = re.sub(r"\bf'\s*\(\s*x\s*\)", "ép phẩy x ", s)
+    s = re.sub(r"\bf\s*\(\s*x\s*\)", "ép x ", s)
+    s = re.sub(r"\bg'\s*\(\s*x\s*\)", "gờ phẩy x ", s)
+    s = re.sub(r"\bg\s*\(\s*x\s*\)", "gờ x ", s)
+    s = re.sub(r"\by''", "y hai phẩy", s)
+    s = re.sub(r"\by'", "y phẩy", s)
+    s = re.sub(r"\bsin\^2\b|\bsin²", "sin bình phương", s)
+    s = re.sub(r"\bcos\^2\b|\bcos²", "cốt bình phương", s)
+    s = re.sub(r"\btan\^2\b|\btan²", "tang bình phương", s)
+    s = re.sub(r"\bcot\^2\b|\bcot²", "cô-tang bình phương", s)
+    s = re.sub(r"\bcos\s*\(([^)]+)\)", r"cốt mở ngoặc \1 đóng ngoặc", s)
+    s = re.sub(r"\bsin\s*\(([^)]+)\)", r"sin mở ngoặc \1 đóng ngoặc", s)
+    s = re.sub(r"\btan\s*\(([^)]+)\)", r"tang mở ngoặc \1 đóng ngoặc", s)
+    s = re.sub(r"\bcot\s*\(([^)]+)\)", r"cô-tang mở ngoặc \1 đóng ngoặc", s)
+    s = re.sub(r"\bcos\s+([a-zA-Zαβφ])", r"cốt \1", s)
+    s = re.sub(r"\bcot\s+([a-zA-Zαβφ])", r"cô-tang \1", s)
+    s = re.sub(r"\blog_([a-zA-Z0-9]+)\s*\(([^)]+)\)", r"lô-ga-rít cơ số \1 của \2", s)
+    s = re.sub(r"\bln\s*\(([^)]+)\)", r"len của \1", s)
+    s = re.sub(r"\blg\s*\(([^)]+)\)", r"lô-ga-rít thập phân của \1", s)
+    s = re.sub(r"\b([a-zA-Z0-9])\s*!", r"\1 giai thừa", s)
+    s = re.sub(r"\bdx\b", "đê x", s)
+    s = re.sub(r"\bdt\b", "đê t", s)
+
+    # 2c. Lũy thừa 10 khoa học (vd: 10^-19, ×10^-6, 10^8) & số mũ tổng quát
+    s = re.sub(
+        r"(?:×|\*|x)\s*10\^(-?)(\d+)",
+        lambda m: f" nhân mười mũ {'trừ ' if m.group(1) else ''}{m.group(2)}",
+        s,
+    )
+    s = re.sub(
+        r"\b10\^(-?)(\d+)",
+        lambda m: f"mười mũ {'trừ ' if m.group(1) else ''}{m.group(2)}",
+        s,
+    )
+    s = re.sub(
+        r"\^(-?)(\d+)",
+        lambda m: (
+            " bình phương"
+            if (not m.group(1) and m.group(2) == "2")
+            else (" lập phương" if (not m.group(1) and m.group(2) == "3") else f" mũ {'trừ ' if m.group(1) else ''}{_num_to_vn(m.group(2))}")
+        ),
+        s,
+    )
     s = s.replace("²", " bình phương").replace("³", " lập phương")
     s = s.replace("∛", "căn bậc ba của ").replace("√", "căn bậc hai của ")
-    s = s.replace("∫", "tích phân ").replace("∑", "tổng xích-ma ")
+    s = s.replace("∫", "tích phân của ").replace("∑", "tổng xích-ma ")
     s = s.replace("±", " cộng trừ ").replace("≤", " nhỏ hơn hoặc bằng ").replace("≥", " lớn hơn hoặc bằng ")
     s = s.replace("≠", " khác ").replace("≈", " xấp xỉ ")
     s = s.replace("+∞", " dương vô cùng").replace("-∞", " âm vô cùng").replace("∞", " vô cùng")
-    s = s.replace("∈", " thuộc ").replace("∀", " với mọi ").replace("∃", " tồn tại ")
-    s = s.replace("⇒", " suy ra ").replace("⇔", " tương đương ")
-    s = s.replace("⊥", " vuông góc ").replace("//", " song song ")
+    s = s.replace("∈ ℝ", " thuộc tập số thực").replace("∈ ℤ", " thuộc tập số nguyên").replace("∈ ℕ", " thuộc tập số tự nhiên")
+    s = s.replace("∈", " thuộc ").replace("∅", " tập rỗng ").replace("∀", " với mọi ").replace("∃", " tồn tại ")
+    s = s.replace("⇒", " suy ra ").replace("⇔", " tương đương ").replace("↔", " tương đương ")
+    s = s.replace("⊥", " vuông góc ").replace("∥", " song song ").replace("//", " song song ")
+    s = s.replace("△", "tam giác ").replace("∠", "góc ")
     s = s.replace("Δ", " đen-ta ").replace("ω", " ô-mê-ga ").replace("λ", " lam-đa ")
-    s = s.replace("φ", " phi ").replace("α", " an-pha ").replace("β", " bê-ta ").replace("γ", " gam-ma ")
+    s = s.replace("Φ", " từ thông phi ").replace("φ", " phi ")
+    s = s.replace("α", " an-pha ").replace("β", " bê-ta ").replace("γ", " gam-ma ")
+    s = s.replace("ε", " ép-xi-lon ").replace("σ", " xích-ma ").replace("θ", " thê-ta ").replace("η", " ê-ta ").replace("ρ", " rô ")
     s = s.replace("μ", " mi-crô ").replace("Ω", " ôm").replace("π", " pi ")
+    # Đơn vị đơn sau số (vd: 220V -> 220 vôn, 50Hz -> 50 héc, 10Ω -> 10 ôm, 45° -> 45 độ)
+    s = re.sub(r"(\d)\s*V\b", r"\1 vôn", s)
+    s = re.sub(r"(\d)\s*A\b", r"\1 am-pe", s)
+    s = re.sub(r"(\d)\s*W\b", r"\1 oát", s)
+    s = re.sub(r"(\d)\s*J\b", r"\1 jun", s)
+    s = re.sub(r"(\d)\s*N\b", r"\1 niu-tơn", s)
+    s = re.sub(r"(\d)\s*Pa\b", r"\1 pát-xcan", s)
+    s = re.sub(r"(\d)\s*T\b", r"\1 tét-la", s)
+    if subject == "ly":
+        s = re.sub(r"(\d)\s*C\b", r"\1 cu-lông", s)
+    s = re.sub(r"(\d)\s*°(?!C|F)", r"\1 độ", s)
 
     s = re.sub(r"[ \t]{2,}", " ", s)
     return s.strip()
@@ -734,6 +980,33 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
 
     if name == "dem_nguoc_thi_thpt":
         res = get_thpt_exam_countdown(args.get("ngay_thi"))
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "tu_van_huong_nghiep_thpt":
+        res = get_career_guidance(
+            to_hop=str(args.get("to_hop") or ""),
+            so_thich=str(args.get("so_thich") or ""),
+            muc_tieu_diem=str(args.get("muc_tieu_diem") or ""),
+        )
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "tro_choi_ai_la_trieu_phu":
+        res = play_millionaire_quiz(
+            action=str(args.get("action") or "bat_dau"),
+            mon_hoc=str(args.get("mon_hoc") or "tong_hop"),
+            dap_an=str(args.get("dap_an") or ""),
+        )
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "xem_lich_van_nien":
+        res = get_vietnam_calendar(str(args.get("ngay_duong") or ""))
+        return json.dumps(res, ensure_ascii=False)
+
+    if name == "tra_cuu_van_anh_thpt":
+        res = lookup_literature_or_english(
+            loai=str(args.get("loai") or "ngu_van"),
+            tu_khoa=str(args.get("tu_khoa") or ""),
+        )
         return json.dumps(res, ensure_ascii=False)
 
     if name == "quan_ly_bao_thuc":
@@ -864,9 +1137,10 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
                 "found": len(compact),
                 "items": compact,
                 "voice_instruction": (
-                    "Đọc toàn bộ công thức Toán - Lý - Hóa bằng văn nói tiếng Việt tự nhiên như giáo viên "
-                    "(nối đôi, nối ba, tạo thành, kết tủa, bình phương, căn bậc hai, ô-mê-ga, lam-đa...). "
-                    "Màn hình LUMI sẽ tự động chuyển ngược lại thành công thức sách giáo khoa!"
+                    "Với môn Hóa học: LUÔN đọc chất bằng TÊN QUỐC TẾ IUPAC chuẩn GDPT 2018 "
+                    "(vd: hydrogen, sodium, sulfuric acid, sodium hydroxide, ethyl ethanoate, palmitic acid...), "
+                    "KHÔNG viết công thức phân tử thô vào lời nói — màn hình LUMI sẽ tự động đổi tên quốc tế thành công thức chuẩn! "
+                    "Toán và Lý đọc bằng chữ tự nhiên (bình phương, căn bậc hai, ô-mê-ga, lam-đa...)."
                 ),
             }
             return json.dumps(payload, ensure_ascii=False)

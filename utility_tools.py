@@ -11,7 +11,9 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import math
 import os
+import random
 import re
 import threading
 import unicodedata
@@ -686,3 +688,449 @@ def manage_alarms(
             }
 
     return {"status": "error", "message": f"Hành động báo thức '{action}' không hợp lệ."}
+
+
+# ============================================================================
+# 7. TƯ VẤN HƯỚNG NGHIỆP & CHỌN KHỐI THI / NGÀNH ĐẠI HỌC (GDPT 2018)
+# ============================================================================
+_CAREER_GUIDE_DB: dict[str, dict[str, Any]] = {
+    "A00": {
+        "name": "Khối A00 (Toán - Vật lý - Hóa học)",
+        "majors": [
+            "Công nghệ thông tin, Trí tuệ nhân tạo (AI) & Khoa học dữ liệu",
+            "Kỹ thuật Điện tử - Viễn thông, Vi mạch bán dẫn, Tự động hóa & Robot",
+            "Kỹ thuật Hóa học, Vật liệu mới, Năng lượng tái tạo",
+            "Tài chính định lượng, Logistics và Quản lý chuỗi cung ứng",
+        ],
+        "top_unis": "ĐH Bách khoa Hà Nội, ĐH Công nghệ (ĐHQGHN), ĐH Bách khoa TP.HCM, HV Công nghệ Bưu chính Viễn thông",
+        "advice": "Khối A00 rất mạnh cho khối Kỹ thuật - Công nghệ và Vi mạch bán dẫn đang khát nhân lực 5-10 năm tới.",
+    },
+    "A01": {
+        "name": "Khối A01 (Toán - Vật lý - Tiếng Anh)",
+        "majors": [
+            "Khoa học máy tính, Kỹ thuật phần mềm, An toàn thông tin",
+            "Kinh tế đối ngoại, Thương mại điện tử, Fintech",
+            "Kỹ thuật Hàng không, Cơ điện tử, Thiết kế vi mạch",
+        ],
+        "top_unis": "ĐH Ngoại thương, ĐH Kinh tế Quốc dân, ĐH Bách khoa, ĐH FPT, ĐH Quốc tế",
+        "advice": "Lợi thế Tiếng Anh giúp bạn dễ xin học bổng, làm việc tại tập đoàn công nghệ đa quốc gia.",
+    },
+    "B00": {
+        "name": "Khối B00 (Toán - Hóa học - Sinh học)",
+        "majors": [
+            "Y khoa, Răng - Hàm - Mặt, Dược học, Điều dưỡng",
+            "Công nghệ sinh học, Kỹ thuật y sinh, Công nghệ thực phẩm",
+            "Khoa học môi trường, Nông nghiệp công nghệ cao",
+        ],
+        "top_unis": "ĐH Y Hà Nội, ĐH Dược Hà Nội, ĐH Y Dược TP.HCM, ĐH Y Dược Thái Nguyên",
+        "advice": "Phù hợp người cẩn thận, kiên trì, yêu thích chăm sóc sức khỏe và nghiên cứu sinh - hóa ứng dụng.",
+    },
+    "D01": {
+        "name": "Khối D01 (Toán - Ngữ văn - Tiếng Anh)",
+        "majors": [
+            "Kinh doanh quốc tế, Marketing số, Quản trị kinh doanh",
+            "Ngôn ngữ Anh, Quan hệ quốc tế, Truyền thông đa phương tiện",
+            "Luật kinh tế, Sư phạm Tiếng Anh, Sư phạm Toán",
+        ],
+        "top_unis": "ĐH Ngoại thương, ĐH Kinh tế Quốc dân, HV Ngoại giao, ĐH Sư phạm Hà Nội",
+        "advice": "Khối D01 có phổ ngành rộng nhất, kết hợp tốt giữa tư duy logic và kỹ năng giao tiếp ngoại ngữ.",
+    },
+    "C00": {
+        "name": "Khối C00 (Ngữ văn - Lịch sử - Địa lý)",
+        "majors": [
+            "Báo chí, Truyền thông, Quan hệ công chúng",
+            "Luật học, Tâm lý học, Sư phạm Văn - Sử - Địa",
+            "Du lịch - Lữ hành, Quản trị dịch vụ văn hóa",
+        ],
+        "top_unis": "ĐH KHXH&NV (ĐHQGHN / TP.HCM), HV Báo chí và Tuyên truyền, ĐH Luật Hà Nội",
+        "advice": "Phù hợp bạn có tư duy ngôn ngữ sắc bén, giàu cảm xúc, thích viết lách, nghiên cứu xã hội hoặc sư phạm.",
+    },
+    "D07": {
+        "name": "Khối D07 (Toán - Hóa học - Tiếng Anh)",
+        "majors": [
+            "Hóa dược, Công nghệ thực phẩm, Kỹ thuật hóa học chất lượng cao",
+            "Kinh tế quốc tế, Quản trị chuỗi cung ứng, Khoa học dữ liệu",
+        ],
+        "top_unis": "ĐH Bách khoa, ĐH Khoa học Tự nhiên, ĐH Kinh tế Quốc dân",
+        "advice": "Lựa chọn thông minh cho bạn học chắc Toán - Hóa và có thế mạnh Tiếng Anh thay vì Vật lý.",
+    },
+}
+
+
+def get_career_guidance(to_hop: str = "", so_thich: str = "", muc_tieu_diem: str = "") -> dict[str, Any]:
+    key = (to_hop or "").strip().upper()
+    interest_norm = _remove_accents(so_thich or "").lower()
+
+    if key not in _CAREER_GUIDE_DB:
+        if any(k in interest_norm for k in ("y ", "bac si", "duoc", "sinh", "benh vien")):
+            key = "B00"
+        elif any(k in interest_norm for k in ("bao chi", "luat", "su ", "dia ", "van ", "tam ly")):
+            key = "C00"
+        elif any(k in interest_norm for k in ("kinh te", "marketing", "ngoai ngu", "truyen thong")):
+            key = "D01"
+        elif any(k in interest_norm for k in ("anh", "phan mem", "lap trinh", "fintech")):
+            key = "A01"
+        elif any(k in interest_norm for k in ("hoa", "duoc", "thuc pham")):
+            key = "D07"
+        else:
+            key = "A00"
+
+    info = _CAREER_GUIDE_DB[key]
+    return {
+        "status": "ok",
+        "recommended_block": key,
+        "block_name": info["name"],
+        "suggested_majors": info["majors"],
+        "reference_universities": info["top_unis"],
+        "advice": info["advice"],
+        "user_interest": so_thich or "Chưa nêu cụ thể",
+        "target_score": muc_tieu_diem or "Chưa đặt",
+        "note_gdpt_2018": "Từ kỳ thi THPT 2025 trở đi, học sinh thi 2 môn bắt buộc (Toán, Ngữ văn) và 2 môn tự chọn; có thể kết hợp thêm môn Tin học, Công nghệ hoặc GDKT&PL vào nhiều tổ hợp mới.",
+    }
+
+
+# ============================================================================
+# 8. TRÒ CHƠI "AI LÀ TRIỆU PHÚ" PHIÊN BẢN ÔN THI THPT
+# ============================================================================
+_MILLIONAIRE_QUESTIONS: list[dict[str, Any]] = [
+    {"id": 1, "subject": "hoa", "level": 1, "q": "Chất nào sau đây có công thức Hát hai Ét Ô bốn?", "options": ["A. Axit clohiđric", "B. Axit sunfuric", "C. Axit nitric", "D. Axit axetic"], "ans": "B", "explain": "Hát hai Ét Ô bốn là công thức của axit sunfuric."},
+    {"id": 2, "subject": "hoa", "level": 1, "q": "Phản ứng giữa axit axetic và ancol etylic có xúc tác axit sunfuric đặc đun nóng gọi là phản ứng gì?", "options": ["A. Xà phòng hóa", "B. Trùng hợp", "C. Este hóa", "D. Tráng bạc"], "ans": "C", "explain": "Axit cacboxylic cộng ancol tạo thành este và nước gọi là phản ứng este hóa."},
+    {"id": 3, "subject": "hoa", "level": 2, "q": "Kim loại nào sau đây dẫn điện tốt nhất trong điều kiện thường?", "options": ["A. Đồng", "B. Vàng", "C. Nhôm", "D. Bạc"], "ans": "D", "explain": "Thứ tự dẫn điện giảm dần: Bạc, Đồng, Vàng, Nhôm, Sắt."},
+    {"id": 4, "subject": "hoa", "level": 2, "q": "Dung dịch chất nào sau đây làm quỳ tím chuyển sang màu xanh?", "options": ["A. Anilin", "B. Glyxin", "C. Metylamin", "D. Axit glutamic"], "ans": "C", "explain": "Metylamin có tính bazơ mạnh hơn amoniac nên làm xanh quỳ tím."},
+    {"id": 5, "subject": "toan", "level": 1, "q": "Đạo hàm của hàm số y bằng x lập phương là biểu thức nào?", "options": ["A. Ba x bình phương", "B. Ba x", "C. x bình phương", "D. Hai x"], "ans": "A", "explain": "Áp dụng công thức đạo hàm x mũ n bằng n nhân x mũ n trừ 1."},
+    {"id": 6, "subject": "toan", "level": 2, "q": "Trong không gian O x y z, một mặt phẳng có phương trình 2x trừ 3y cộng z trừ 5 bằng 0 có véc-tơ pháp tuyến là gì?", "options": ["A. (2, 3, 1)", "B. (2, -3, 1)", "C. (2, -3, -5)", "D. (-3, 1, -5)"], "ans": "B", "explain": "Tọa độ véc-tơ pháp tuyến chính là hệ số đứng trước x, y, z: (2, -3, 1)."},
+    {"id": 7, "subject": "toan", "level": 2, "q": "Giá trị của tích phân từ 0 đến 1 của hàm số 2x đê x bằng bao nhiêu?", "options": ["A. 0", "B. 1", "C. 2", "D. 4"], "ans": "B", "explain": "Nguyên hàm của 2x là x bình phương; thay cận từ 0 đến 1 ta được 1 trừ 0 bằng 1."},
+    {"id": 8, "subject": "ly", "level": 1, "q": "Đơn vị đo tần số trong hệ đo lường chuẩn SI là gì?", "options": ["A. Giây", "B. Mét", "C. Héc", "D. Ôm"], "ans": "C", "explain": "Tần số f đo bằng đơn vị Héc (Hz), bằng số dao động thực hiện trong một giây."},
+    {"id": 9, "subject": "ly", "level": 2, "q": "Trong quá trình đẳng nhiệt của một lượng khí lý tưởng xác định, áp suất thay đổi như thế nào theo thể tích?", "options": ["A. Tỉ lệ thuận với thể tích", "B. Tỉ lệ nghịch với thể tích", "C. Không đổi", "D. Tỉ lệ với bình phương thể tích"], "ans": "B", "explain": "Theo định luật Bôi-lơ, khi nhiệt độ không đổi thì tích p nhân V là hằng số, nên áp suất tỉ lệ nghịch với thể tích."},
+    {"id": 10, "subject": "ly", "level": 2, "q": "Hạt nhân nguyên tử được cấu tạo từ hai loại hạt nào?", "options": ["A. Prô-tôn và Ê-léc-trôn", "B. Nơ-trôn và Ê-léc-trôn", "C. Prô-tôn và Nơ-trôn", "D. Phô-tôn và Nơ-trôn"], "ans": "C", "explain": "Hạt nhân gồm các nu-clê-ôn là prô-tôn mang điện dương và nơ-trôn không mang điện."},
+    {"id": 11, "subject": "su_dia", "level": 1, "q": "Chiến thắng Điện Biên Phủ lừng lẫy năm châu, chấn động địa cầu diễn ra vào ngày tháng năm nào?", "options": ["A. 19 tháng 5 năm 1954", "B. 7 tháng 5 năm 1954", "C. 30 tháng 4 năm 1975", "D. 2 tháng 9 năm 1945"], "ans": "B", "explain": "Ngày 7 tháng 5 năm 1954, quân ta bắt sống tướng Đờ Cát, kết thúc thắng lợi chiến dịch Điện Biên Phủ."},
+    {"id": 12, "subject": "su_dia", "level": 1, "q": "Đỉnh núi nào cao nhất Việt Nam và được mệnh danh là Nóc nhà Đông Dương?", "options": ["A. Ngọc Linh", "B. Tây Côn Lĩnh", "C. Phan-xi-păng", "D. Bạch Mã"], "ans": "C", "explain": "Đỉnh Phan-xi-păng thuộc dãy Hoàng Liên Sơn cao 3143 mét."},
+    {"id": 13, "subject": "van_anh", "level": 1, "q": "Tác giả của bài thơ Tây Tiến nổi tiếng trong chương trình Ngữ văn THPT là ai?", "options": ["A. Tố Hữu", "B. Quang Dũng", "C. Nguyễn Khoa Điềm", "D. Xuân Quỳnh"], "ans": "B", "explain": "Nhà thơ Quang Dũng sáng tác Tây Tiến năm 1948 tại Phù Lưu Chanh."},
+    {"id": 14, "subject": "van_anh", "level": 2, "q": "Trong tiếng Anh, từ 'sustainable' có nghĩa tiếng Việt sát nhất là gì?", "options": ["A. Tạm thời", "B. Bền vững", "C. Nhanh chóng", "D. Phức tạp"], "ans": "B", "explain": "'Sustainable' là tính từ nghĩa là bền vững (ví dụ: sustainable development - phát triển bền vững)."},
+]
+
+_QUIZ_LOCK = threading.Lock()
+_QUIZ_STATE: dict[str, Any] = {"score": 0, "streak": 0, "asked_ids": [], "current_q": None}
+
+
+def play_millionaire_quiz(action: str = "bat_dau", mon_hoc: str = "tong_hop", dap_an: str = "") -> dict[str, Any]:
+    act = _remove_accents(action or "bat_dau").lower().strip()
+    subj = _remove_accents(mon_hoc or "tong_hop").lower().strip()
+
+    with _QUIZ_LOCK:
+        if act in ("tra_loi", "answer", "cham"):
+            cur = _QUIZ_STATE.get("current_q")
+            if not cur:
+                return {"status": "need_start", "message": "Chưa có câu hỏi nào đang mở. Hãy gọi bat_dau để lấy câu hỏi mới!"}
+            pick = (dap_an or "").strip().upper()[:1]
+            correct = cur["ans"]
+            is_right = (pick == correct)
+            if is_right:
+                _QUIZ_STATE["score"] += 10
+                _QUIZ_STATE["streak"] += 1
+            else:
+                _QUIZ_STATE["streak"] = 0
+            return {
+                "status": "checked",
+                "is_correct": is_right,
+                "user_answer": pick,
+                "correct_answer": correct,
+                "explanation": cur["explain"],
+                "total_score": _QUIZ_STATE["score"],
+                "streak": _QUIZ_STATE["streak"],
+                "message": (
+                    f"Chính xác! Đáp án là {correct}. {cur['explain']} Tổng điểm hiện tại: {_QUIZ_STATE['score']} điểm."
+                    if is_right
+                    else f"Tiếc quá, đáp án đúng là {correct}. {cur['explain']} Tổng điểm: {_QUIZ_STATE['score']} điểm."
+                ),
+            }
+
+        if act in ("bat_dau", "start", "moi"):
+            _QUIZ_STATE["score"] = 0
+            _QUIZ_STATE["streak"] = 0
+            _QUIZ_STATE["asked_ids"] = []
+
+        pool = [
+            q for q in _MILLIONAIRE_QUESTIONS
+            if (subj in ("", "tong_hop", "all") or q["subject"] == subj)
+            and q["id"] not in _QUIZ_STATE["asked_ids"]
+        ]
+        if not pool:
+            _QUIZ_STATE["asked_ids"] = []
+            pool = [q for q in _MILLIONAIRE_QUESTIONS if subj in ("", "tong_hop", "all") or q["subject"] == subj]
+        if not pool:
+            pool = _MILLIONAIRE_QUESTIONS
+
+        chosen = random.choice(pool)
+        _QUIZ_STATE["asked_ids"].append(chosen["id"])
+        _QUIZ_STATE["current_q"] = chosen
+        return {
+            "status": "question",
+            "question_number": len(_QUIZ_STATE["asked_ids"]),
+            "total_score": _QUIZ_STATE["score"],
+            "question": chosen["q"],
+            "options": chosen["options"],
+            "instruction": "Đọc rõ câu hỏi và 4 đáp án A, B, C, D cho học sinh chọn; KHÔNG tiết lộ đáp án trước!",
+        }
+
+
+# ============================================================================
+# 9. LỊCH VẠN NIÊN (QUY ĐỔI ÂM LỊCH VIỆT NAM UTC+7 — THUẬT TOÁN HỒ NGỌC ĐỨC)
+# ============================================================================
+_CAN = ["Giáp", "Ất", "Bính", "Đinh", "Mậu", "Kỷ", "Canh", "Tân", "Nhâm", "Quý"]
+_CHI = ["Tý", "Sửu", "Dần", "Mão", "Thìn", "Tỵ", "Ngọ", "Mùi", "Thân", "Dậu", "Tuất", "Hợi"]
+_WEEKDAYS_VI = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+
+
+def _jd_from_date(dd: int, mm: int, yy: int) -> int:
+    a = (14 - mm) // 12
+    y = yy + 4800 - a
+    m = mm + 12 * a - 3
+    jd = dd + (153 * m + 2) // 5 + 365 * y + y // 4 - y // 100 + y // 400 - 32045
+    return jd
+
+
+def _new_moon(k: int) -> float:
+    T = k / 1236.85
+    T2, T3 = T * T, T * T * T
+    dr = math.pi / 180.0
+    Jd1 = 2415020.75933 + 29.53058868 * k + 0.0001178 * T2 - 0.000000155 * T3
+    Jd1 += 0.00033 * math.sin((166.56 + 132.87 * T - 0.009173 * T2) * dr)
+    M = 359.2242 + 29.10535608 * k - 0.0000333 * T2 - 0.00000347 * T3
+    Mpr = 306.0253 + 385.81691806 * k + 0.0107306 * T2 + 0.00001236 * T3
+    F = 21.2964 + 390.67050646 * k - 0.0016528 * T2 - 0.00000239 * T3
+    C1 = (0.1734 - 0.000393 * T) * math.sin(M * dr) + 0.0021 * math.sin(2 * dr * M)
+    C1 -= 0.4068 * math.sin(Mpr * dr) + 0.0161 * math.sin(dr * 2 * Mpr)
+    C1 -= 0.0004 * math.sin(dr * 3 * Mpr)
+    C1 += 0.0104 * math.sin(dr * 2 * F) - 0.0051 * math.sin(dr * (M + Mpr))
+    C1 -= 0.0074 * math.sin(dr * (M - Mpr)) + 0.0004 * math.sin(dr * (2 * F + M))
+    C1 -= 0.0004 * math.sin(dr * (2 * F - M)) - 0.0006 * math.sin(dr * (2 * F + Mpr))
+    C1 += 0.0010 * math.sin(dr * (2 * F - Mpr)) + 0.0005 * math.sin(dr * (2 * Mpr + M))
+    deltat = -0.000278 + 0.000265 * T + 0.000262 * T2
+    return Jd1 + C1 - deltat
+
+
+def _sun_longitude(jdn: float) -> float:
+    T = (jdn - 2451545.0) / 36525.0
+    T2 = T * T
+    dr = math.pi / 180.0
+    M = 357.52910 + 35999.05030 * T - 0.0001559 * T2 - 0.00000048 * T * T2
+    L0 = 280.46645 + 36000.76983 * T + 0.0003032 * T2
+    DL = (1.914600 - 0.004817 * T - 0.000014 * T2) * math.sin(dr * M)
+    DL += (0.019993 - 0.000101 * T) * math.sin(dr * 2 * M) + 0.000290 * math.sin(dr * 3 * M)
+    L = (L0 + DL) * dr
+    L -= math.pi * 2 * math.floor(L / (math.pi * 2))
+    return L
+
+
+def _get_lunar_month11(yy: int, tz: float = 7.0) -> int:
+    off = _jd_from_date(31, 12, yy) - 2415021
+    k = int(off / 29.530588853)
+    nm = int(math.floor(_new_moon(k) + 0.5 + tz / 24.0))
+    sun_long = int(math.floor(_sun_longitude(nm - 0.5 - tz / 24.0) / math.pi * 6))
+    if sun_long >= 9:
+        nm = int(math.floor(_new_moon(k - 1) + 0.5 + tz / 24.0))
+    return nm
+
+
+def _solar_to_lunar_vn(dd: int, mm: int, yy: int, tz: float = 7.0) -> tuple[int, int, int, bool]:
+    day_num = _jd_from_date(dd, mm, yy)
+    k = int((day_num - 2415021.076998695) / 29.530588853)
+    month_start = int(math.floor(_new_moon(k + 1) + 0.5 + tz / 24.0))
+    if month_start > day_num:
+        month_start = int(math.floor(_new_moon(k) + 0.5 + tz / 24.0))
+    a11 = _get_lunar_month11(yy, tz)
+    b11 = a11
+    if a11 >= month_start:
+        lunar_year = yy
+        a11 = _get_lunar_month11(yy - 1, tz)
+    else:
+        lunar_year = yy + 1
+        b11 = _get_lunar_month11(yy + 1, tz)
+    lunar_day = day_num - month_start + 1
+    diff = int((month_start - a11) / 29)
+    lunar_leap = False
+    lunar_month = diff + 11
+    if b11 - a11 > 365:
+        # Năm nhuận âm lịch
+        k0 = int((a11 - 2415021.076998695) / 29.530588853 + 0.5)
+        last_s, i = 0, 1
+        arc = int(math.floor(_sun_longitude(int(math.floor(_new_moon(k0 + i) + 0.5 + tz / 24.0)) - 0.5 - tz / 24.0) / math.pi * 6))
+        while arc != last_s and i < 14:
+            last_s = arc
+            i += 1
+            arc = int(math.floor(_sun_longitude(int(math.floor(_new_moon(k0 + i) + 0.5 + tz / 24.0)) - 0.5 - tz / 24.0) / math.pi * 6))
+        leap_off = i - 1
+        if diff >= leap_off:
+            lunar_month = diff + 10
+            if diff == leap_off:
+                lunar_leap = True
+    if lunar_month > 12:
+        lunar_month -= 12
+    if lunar_month >= 11 and diff < 4:
+        lunar_year -= 1
+    return lunar_day, lunar_month, lunar_year, lunar_leap
+
+
+def get_vietnam_calendar(ngay_duong: str = "") -> dict[str, Any]:
+    now_vn = dt.datetime.now(_VN_TZ)
+    target = now_vn.date()
+    if ngay_duong and ngay_duong.strip():
+        try:
+            target = dt.date.fromisoformat(ngay_duong.strip())
+        except ValueError:
+            pass
+
+    ld, lm, ly, leap = _solar_to_lunar_vn(target.day, target.month, target.year)
+    can_chi_year = f"{_CAN[(ly + 6) % 10]} {_CHI[(ly + 8) % 12]}"
+    weekday_vi = _WEEKDAYS_VI[target.weekday()]
+
+    holidays_solar = {
+        (1, 1): "Tết Dương lịch",
+        (3, 2): "Ngày thành lập Đảng Cộng sản Việt Nam",
+        (26, 3): "Ngày thành lập Đoàn TNCS Hồ Chí Minh",
+        (30, 4): "Ngày Giải phóng miền Nam, thống nhất đất nước",
+        (1, 5): "Ngày Quốc tế Lao động",
+        (19, 5): "Ngày sinh Chủ tịch Hồ Chí Minh",
+        (2, 9): "Ngày Quốc khánh nước CHXHCN Việt Nam",
+        (20, 11): "Ngày Nhà giáo Việt Nam",
+        (22, 12): "Ngày thành lập Quân đội Nhân dân Việt Nam",
+    }
+    holidays_lunar = {
+        (1, 1): "Mùng 1 Tết Nguyên Đán",
+        (15, 1): "Rằm tháng Giêng (Tết Nguyên Tiêu)",
+        (10, 3): "Giỗ Tổ Hùng Vương",
+        (5, 5): "Tết Đoan Ngọ",
+        (15, 7): "Lễ Vu Lan",
+        (15, 8): "Tết Trung Thu",
+        (23, 12): "Ông Công Ông Táo",
+    }
+    note = holidays_solar.get((target.day, target.month)) or holidays_lunar.get((ld, lm)) or "Ngày bình thường"
+    leap_txt = " nhuận" if leap else ""
+
+    return {
+        "status": "ok",
+        "solar_date": f"{weekday_vi}, {target.strftime('%d/%m/%Y')}",
+        "lunar_date": f"Ngày {ld} tháng {lm}{leap_txt} năm {can_chi_year} ({ly})",
+        "holiday_note": note,
+        "summary": f"Hôm nay là {weekday_vi}, ngày {target.day} tháng {target.month} năm {target.year} Dương lịch; tức ngày {ld} tháng {lm}{leap_txt} Âm lịch (năm {can_chi_year}).",
+    }
+
+
+# ============================================================================
+# 10. TÓM TẮT NGỮ VĂN THPT & TỪ ĐIỂN TIẾNG ANH HỌC THUẬT
+# ============================================================================
+_LITERATURE_DB: dict[str, dict[str, str]] = {
+    "tay tien": {
+        "title": "Tây Tiến — Quang Dũng (1948)",
+        "content": "Khắc họa vẻ đẹp thiên nhiên miền Tây hùng vĩ, dữ dội mà thơ mộng cùng hình tượng người lính Tây Tiến hào hoa, lãng mạn, bi tráng sẵn sàng hy sinh vì Tổ quốc.",
+        "art": "Bút pháp lãng mạn kết hợp cảm hứng bi tráng, ngôn ngữ giàu chất nhạc và chất họa, sử dụng nhiều từ Hán Việt trang trọng.",
+    },
+    "viet bac": {
+        "title": "Việt Bắc — Tố Hữu (1954)",
+        "content": "Khúc tình ca và hùng ca về nghĩa tình cách mạng thủy chung sâu nặng giữa người cán bộ về xuôi và đồng bào chiến khu Việt Bắc sau chiến thắng Điện Biên Phủ.",
+        "art": "Thể thơ lục bát truyền thống, lối đối đáp mình - ta ngọt ngào, đậm đà tính dân tộc và bức tranh tứ bình tuyệt đẹp.",
+    },
+    "dat nuoc": {
+        "title": "Đất Nước — Nguyễn Khoa Điềm (Trích trường ca Mặt đường khát vọng)",
+        "content": "Cảm nhận mới mẻ, sâu sắc về Đất Nước trên các phương diện văn hóa, lịch sử, địa lý và khẳng định tư tưởng cốt lõi: Đất Nước của Nhân dân.",
+        "art": "Thể thơ tự do giàu chất suy tư chính luận kết hợp trữ tình, vận dụng sáng tạo chất liệu văn hóa dân gian (ca dao, cổ tích, phong tục).",
+    },
+    "song": {
+        "title": "Sóng — Xuân Quỳnh (1967)",
+        "content": "Diễn tả vẻ đẹp tâm hồn người phụ nữ trong tình yêu: vừa hồn nhiên, sôi nổi, khao khát mãnh liệt vừa thủy chung, sâu lắng, muốn vượt qua giới hạn thời gian.",
+        "art": "Hình tượng sóng và em song hành đan xen, thể thơ năm chữ nhịp nhàng như nhịp sóng vỗ.",
+    },
+    "vo nhat": {
+        "title": "Vợ nhặt — Kim Lân",
+        "content": "Phản ánh hiện thực bi thảm của nạn đói năm 1945 nhưng ngời sáng giá trị nhân đạo: ngay trên bờ vực cái chết, con người vẫn khao khát hạnh phúc, thương yêu và hướng về ánh sáng cách mạng.",
+        "art": "Tình huống truyện độc đáo éo le, miêu tả tâm lý nhân vật tinh tế (Tràng, người vợ nhặt, bà cụ Tứ), ngôn ngữ mộc mạc đời thường.",
+    },
+    "vo chong a phu": {
+        "title": "Vợ chồng A Phủ — Tô Hoài",
+        "content": "Tố cáo tội ác của chế độ thực dân phong kiến miền núi Tây Bắc và ca ngợi sức sống tiềm tàng, tinh thần phản kháng vươn lên tự giải phóng của Mị và A Phủ.",
+        "art": "Nghệ thuật miêu tả tâm lý nhân vật bậc thầy (đêm tình mùa xuân và đêm đông cởi trói cho A Phủ), đậm màu sắc phong tục Tây Bắc.",
+    },
+    "chiec thuyen ngoai xa": {
+        "title": "Chiếc thuyền ngoài xa — Nguyễn Minh Châu",
+        "content": "Đặt ra bài học sâu sắc về cách nhìn đa diện đối với cuộc sống và con người: nghệ thuật chân chính phải gắn liền với hiện thực đời sống, không chỉ nhìn vẻ đẹp bề ngoài.",
+        "art": "Tình huống truyện mang ý nghĩa khám phá nhận thức (bức ảnh tuyệt đẹp đối lập với cảnh bạo lực gia đình trên bờ biển).",
+    },
+    "nguoi lai do song da": {
+        "title": "Người lái đò Sông Đà — Nguyễn Tuân",
+        "content": "Ca ngợi vẻ đẹp vừa hung bạo vừa trữ tình của con sông Đà và tôn vinh vẻ đẹp tài hoa, trí dũng của người lao động bình dị trong công cuộc xây dựng Tây Bắc.",
+        "art": "Phong cách tùy bút uyên bác, tài hoa, so sánh liên tưởng táo bạo, vận dụng kiến thức nhiều ngành (điện ảnh, quân sự, hội họa).",
+    },
+    "truyen kieu": {
+        "title": "Truyện Kiều — Nguyễn Du",
+        "content": "Bản cáo trạng đanh thép chế độ phong kiến bất công chà đạp quyền sống con người và tiếng khóc thương, ngợi ca vẻ đẹp tài sắc, phẩm giá của Thúy Kiều.",
+        "art": "Đỉnh cao nghệ thuật thơ lục bát tiếng Việt, bút pháp ước lệ tượng trưng kết hợp tả cảnh ngụ tình xuất sắc.",
+    },
+}
+
+
+def lookup_literature_or_english(loai: str = "ngu_van", tu_khoa: str = "") -> dict[str, Any]:
+    mode = _remove_accents(loai or "ngu_van").lower().strip()
+    kw = (tu_khoa or "").strip()
+
+    if mode in ("tieng_anh", "english", "tu_dien", "dict"):
+        word = re.sub(r"[^a-zA-Z\- ]", "", kw).strip().lower()
+        if not word:
+            return {"status": "error", "message": "Hãy đọc từ tiếng Anh bạn muốn tra cứu!"}
+        try:
+            url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{word.replace(' ', '%20')}"
+            with httpx.Client(timeout=6.0, headers={"User-Agent": USER_AGENT}) as client:
+                r = client.get(url)
+                if r.status_code == 200:
+                    data = r.json()[0]
+                    phonetic = data.get("phonetic") or ""
+                    if not phonetic:
+                        for ph in data.get("phonetics", []):
+                            if ph.get("text"):
+                                phonetic = ph["text"]
+                                break
+                    meanings = []
+                    for m in data.get("meanings", [])[:2]:
+                        pos = m.get("partOfSpeech", "")
+                        defs = m.get("definitions", [])[:2]
+                        for d in defs:
+                            meanings.append({
+                                "part_of_speech": pos,
+                                "definition_en": d.get("definition", ""),
+                                "example": d.get("example", ""),
+                            })
+                    return {
+                        "status": "ok",
+                        "type": "english_dictionary",
+                        "word": word,
+                        "phonetic": phonetic,
+                        "meanings": meanings,
+                        "instruction": "Đọc rõ từ tiếng Anh, giải thích ngắn gọn nghĩa tiếng Việt, từ loại và 1 ví dụ câu gần gũi với đề thi THPT.",
+                    }
+        except Exception:
+            pass
+        return {
+            "status": "fallback",
+            "type": "english_dictionary",
+            "word": word,
+            "instruction": f"Dùng kiến thức chuẩn của bạn để giải thích ngắn gọn nghĩa tiếng Việt, cách phát âm và 1 ví dụ THPT cho từ '{word}'.",
+        }
+
+    # Chế độ tóm tắt Ngữ văn THPT
+    kw_norm = _remove_accents(kw).lower()
+    for k, item in _LITERATURE_DB.items():
+        if k in kw_norm or kw_norm in k:
+            return {
+                "status": "ok",
+                "type": "ngu_van_thpt",
+                "title": item["title"],
+                "content_summary": item["content"],
+                "artistic_value": item["art"],
+            }
+
+    return {
+        "status": "list",
+        "type": "ngu_van_thpt",
+        "available_works": [v["title"] for v in _LITERATURE_DB.values()],
+        "instruction": f"Chưa có bản tóm tắt sẵn cho '{kw}' trong kho gọn; hãy dùng kiến thức Ngữ văn THPT chuẩn để tóm tắt ngắn gọn nội dung và nghệ thuật tác phẩm này.",
+    }
