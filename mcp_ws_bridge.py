@@ -410,8 +410,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "tu_van_huong_nghiep_thpt",
         "description": (
-            "Tư vấn hướng nghiệp, chọn tổ hợp khối thi THPT (A00, A01, B00, C00, D01, D07), "
-            "gợi ý ngành đại học tiềm năng và trường tham khảo theo sở thích và mục tiêu điểm số."
+            "Tư vấn hướng nghiệp chuyên sâu và tra cứu điểm chuẩn đại học thật của 295 trường toàn quốc "
+            "(đầy đủ phương thức: Điểm thi THPT, ĐGNL HSA ĐHQG HN, ĐGTD TSA Bách khoa HN, ĐGNL V-ACT, Học bạ, Kết hợp). "
+            "Hỗ trợ chọn khối thi, phân tích triển vọng ngành nghề, tra điểm chuẩn từng trường cụ thể "
+            "hoặc chia 3 nhóm nguyện vọng (Thử sức / Vừa sức / An toàn) theo điểm mục tiêu."
         ),
         "inputSchema": {
             "type": "object",
@@ -422,11 +424,19 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "so_thich": {
                     "type": "string",
-                    "description": "Sở thích hoặc thế mạnh môn học của học sinh (ví dụ: 'thích lập trình và Vật lý', 'thích ngành Y')",
+                    "description": "Ngành học, sở thích hoặc định hướng nghề nghiệp (ví dụ: 'Công nghệ thông tin', 'Trí tuệ nhân tạo', 'Y khoa', 'Tự động hóa', 'Kinh tế')",
                 },
                 "muc_tieu_diem": {
                     "type": "string",
-                    "description": "Mục tiêu điểm số (ví dụ: '25-27 điểm')",
+                    "description": "Mục tiêu điểm số theo thang tương ứng (ví dụ: '25 điểm THPT', '95 điểm HSA', '65 điểm TSA', '850 điểm V-ACT')",
+                },
+                "phuong_thuc": {
+                    "type": "string",
+                    "description": "Phương thức xét tuyển muốn tra cứu: 'thpt', 'hsa', 'tsa', 'vact', 'hoc_ba', 'ket_hop', hoặc 'tat_ca'",
+                },
+                "truong": {
+                    "type": "string",
+                    "description": "Tên hoặc mã trường Đại học cụ thể muốn tra điểm chuẩn (ví dụ: 'Bách khoa Hà Nội', 'Công nghiệp Hà Nội', 'Kinh tế Quốc dân', 'DCN', 'BKA')",
                 },
             },
         },
@@ -987,6 +997,8 @@ def _execute_tool_sync(name: str, args: dict[str, Any]) -> str:
             to_hop=str(args.get("to_hop") or ""),
             so_thich=str(args.get("so_thich") or ""),
             muc_tieu_diem=str(args.get("muc_tieu_diem") or ""),
+            phuong_thuc=str(args.get("phuong_thuc") or ""),
+            truong=str(args.get("truong") or ""),
         )
         return json.dumps(res, ensure_ascii=False)
 

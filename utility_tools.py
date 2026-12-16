@@ -757,35 +757,386 @@ _CAREER_GUIDE_DB: dict[str, dict[str, Any]] = {
 }
 
 
-def get_career_guidance(to_hop: str = "", so_thich: str = "", muc_tieu_diem: str = "") -> dict[str, Any]:
+_CUTOFF_CACHE: dict[str, Any] | None = None
+
+_METHOD_LABELS: dict[str, str] = {
+    "THPT": "Điểm thi THPT",
+    "HSA": "ĐGNL HSA (ĐHQG HN)",
+    "TSA": "ĐGTD TSA (Bách khoa HN)",
+    "VACT": "ĐGNL V-ACT (ĐHQG HCM)",
+    "HOCBA": "Xét học bạ",
+    "KETHOP": "Xét tuyển kết hợp",
+    "VSAT": "Đánh giá đầu vào V-SAT",
+    "SPT": "ĐGNL Sư phạm (SPT)",
+}
+
+_MAJOR_SYNONYMS: dict[str, list[str]] = {
+    "cong nghe thong tin": ["cong nghe thong tin", "khoa hoc may tinh", "ky thuat phan mem", "an toan thong tin", "tri tue nhan tao"],
+    "cntt": ["cong nghe thong tin", "khoa hoc may tinh", "ky thuat phan mem", "an toan thong tin", "tri tue nhan tao"],
+    "it": ["cong nghe thong tin", "khoa hoc may tinh", "ky thuat phan mem"],
+    "ai": ["tri tue nhan tao", "khoa hoc du lieu", "khoa hoc may tinh"],
+    "tri tue nhan tao": ["tri tue nhan tao", "khoa hoc du lieu", "khoa hoc may tinh"],
+    "lap trinh": ["ky thuat phan mem", "cong nghe thong tin", "khoa hoc may tinh"],
+    "vi mach": ["vi mach", "ban dan", "dien tu", "ky thuat may tinh"],
+    "tu dong hoa": ["tu dong hoa", "co dien tu", "dieu khien", "robot"],
+    "y khoa": ["y khoa", "bac si", "rang ham mat", "y hoc"],
+    "bac si": ["y khoa", "rang ham mat", "y hoc co truyen"],
+    "duoc": ["duoc hoc", "hoa duoc"],
+    "kinh te": ["kinh te", "tai chinh", "quan tri kinh doanh", "kinh doanh quoc te", "ke toan"],
+    "marketing": ["marketing", "truyen thong", "thuong mai dien tu"],
+    "luat": ["luat"],
+    "su pham": ["su pham"],
+    "ngoai ngu": ["ngon ngu anh", "ngon ngu trung", "ngon ngu nhat", "ngon ngu han"],
+    "tieng anh": ["ngon ngu anh", "su pham tieng anh"],
+    "logistics": ["logistics", "chuoi cung ung", "kinh doanh quoc te"],
+    "dien tu": ["dien tu", "vien thong", "tu dong hoa"],
+    "co khi": ["co khi", "co dien tu", "o to"],
+    "o to": ["o to", "co khi"],
+    "hoa hoc": ["hoa hoc", "ky thuat hoa hoc", "hoa duoc", "cong nghe thuc pham"],
+}
+
+_SCHOOL_ALIASES: dict[str, list[str]] = {
+    "bach khoa ha noi": ["BKA"],
+    "bkhn": ["BKA"],
+    "hust": ["BKA"],
+    "kinh te quoc dan": ["KHA"],
+    "neu": ["KHA"],
+    "ngoai thuong": ["NTH", "NTS"],
+    "ftu": ["NTH", "NTS"],
+    "cong nghiep ha noi": ["DCN"],
+    "haui": ["DCN"],
+    "buu chinh": ["BVH", "BVS"],
+    "ptit": ["BVH", "BVS"],
+    "y ha noi": ["YHB"],
+    "duoc ha noi": ["DKH"],
+    "bach khoa hcm": ["QSB"],
+    "bach khoa tphcm": ["QSB"],
+    "su pham ha noi": ["SPH"],
+    "cong nghe": ["QHI"],
+    "uet": ["QHI"],
+    "thuong mai": ["TMU"],
+    "tai chinh": ["HTC"],
+    "ngan hang": ["NHH"],
+    "luat ha noi": ["LPH"],
+    "ngoai giao": ["HQT"],
+    "fpt": ["FPT"],
+    "giao thong van tai": ["GHA", "GSA"],
+    "xay dung": ["XDA"],
+    "thuy loi": ["TLA"],
+    "thai nguyen": ["DTZ", "DTK", "DTY", "DTE", "DTS", "DTF"],
+}
+
+
+def _load_cutoff_db() -> dict[str, Any]:
+    """Nạp lười kho điểm chuẩn 295 trường nén gzip (~272 KB, tốn < 4 MB RAM)."""
+    global _CUTOFF_CACHE
+    if _CUTOFF_CACHE is not None:
+        return _CUTOFF_CACHE
+
+    import gzip
+
+    candidates = (
+        Path(__file__).resolve().parent / "diem_chuan_compact.json.gz",
+        Path(__file__).resolve().parent.parent / "src" / "diem_chuan_compact.json.gz",
+        Path(__file__).resolve().parent.parent / "UPLOAD_LEN_GITHUB" / "diem_chuan_compact.json.gz",
+    )
+    for p in candidates:
+        if p.exists():
+            try:
+                with gzip.open(p, "rt", encoding="utf-8") as f:
+                    raw = json.load(f)
+                schools = raw.get("schools") or {}
+                schools_norm = {
+                    code: _remove_accents(name).lower()
+                    for code, name in schools.items()
+                }
+                rows_indexed = []
+                for row in raw.get("rows") or []:
+                    # [ma_truong, nam, method_code, ten_nganh, to_hop, diem_chuan, ma_nganh]
+                    rows_indexed.append((
+                        row[0],
+                        row[1],
+                        row[2],
+                        row[3],
+                        _remove_accents(row[3]).lower(),
+                        row[4],
+                        row[5],
+                        row[6],
+                    ))
+                _CUTOFF_CACHE = {
+                    "updated_at": raw.get("updated_at"),
+                    "schools": schools,
+                    "schools_norm": schools_norm,
+                    "rows": rows_indexed,
+                }
+                return _CUTOFF_CACHE
+            except Exception:
+                pass
+    _CUTOFF_CACHE = {"schools": {}, "schools_norm": {}, "rows": []}
+    return _CUTOFF_CACHE
+
+
+def _parse_score_number(text: str) -> float | None:
+    if not text:
+        return None
+    m = re.search(r"(\d+(?:[.,]\d+)?)", str(text))
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _normalize_method_filter(phuong_thuc: str, target_val: float | None, raw_hint: str) -> str:
+    pt = _remove_accents(f"{phuong_thuc} {raw_hint}").lower()
+    if any(k in pt for k in ("tsa", "tu duy", "bach khoa")):
+        if "tsa" in pt or "tu duy" in pt:
+            return "TSA"
+    if any(k in pt for k in ("hsa", "nang luc ha noi", "dgnl hn", "dgnl ha noi")):
+        return "HSA"
+    if any(k in pt for k in ("v-act", "vact", "nang luc hcm", "dgnl hcm", "tp hcm")):
+        return "VACT"
+    if "vsat" in pt or "v-sat" in pt:
+        return "VSAT"
+    if "spt" in pt:
+        return "SPT"
+    if "hoc ba" in pt:
+        return "HOCBA"
+    if "ket hop" in pt:
+        return "KETHOP"
+    if "thpt" in pt or "tot nghiep" in pt:
+        return "THPT"
+    if "tat ca" in pt or "all" in pt:
+        return "ALL"
+    # Suy luận thông minh từ thang điểm nếu người dùng chỉ đọc số điểm
+    if target_val is not None:
+        if target_val > 200:
+            return "VACT"
+        if target_val > 30:
+            return "HSA"
+        return "THPT"
+    return "ALL"
+
+
+def get_career_guidance(
+    to_hop: str = "",
+    so_thich: str = "",
+    muc_tieu_diem: str = "",
+    phuong_thuc: str = "",
+    truong: str = "",
+) -> dict[str, Any]:
+    """Tư vấn hướng nghiệp chuyên sâu + tra cứu điểm chuẩn thật của 295 trường Đại học
+    (đầy đủ các phương thức: THPT, ĐGNL HSA, ĐGTD TSA, ĐGNL V-ACT, Học bạ, Kết hợp).
+    """
     key = (to_hop or "").strip().upper()
-    interest_norm = _remove_accents(so_thich or "").lower()
+    interest_norm = _remove_accents(so_thich or "").lower().strip()
+    school_norm = _remove_accents(truong or "").lower().strip()
+    target_val = _parse_score_number(muc_tieu_diem)
+    method_code = _normalize_method_filter(phuong_thuc or "", target_val, f"{muc_tieu_diem} {so_thich}")
 
-    if key not in _CAREER_GUIDE_DB:
-        if any(k in interest_norm for k in ("y ", "bac si", "duoc", "sinh", "benh vien")):
-            key = "B00"
+    # 1. Xác định khối thi & định hướng nghề nghiệp nền tảng
+    explicit_block = key if re.match(r"^[ABCD]\d{2}$", key) else ""
+    guide_key = key if key in _CAREER_GUIDE_DB else ""
+    if not guide_key:
+        if any(k in interest_norm for k in ("y ", "y khoa", "bac si", "duoc", "sinh", "benh vien")):
+            guide_key = "B00"
         elif any(k in interest_norm for k in ("bao chi", "luat", "su ", "dia ", "van ", "tam ly")):
-            key = "C00"
-        elif any(k in interest_norm for k in ("kinh te", "marketing", "ngoai ngu", "truyen thong")):
-            key = "D01"
-        elif any(k in interest_norm for k in ("anh", "phan mem", "lap trinh", "fintech")):
-            key = "A01"
-        elif any(k in interest_norm for k in ("hoa", "duoc", "thuc pham")):
-            key = "D07"
+            guide_key = "C00"
+        elif any(k in interest_norm for k in ("kinh te", "marketing", "ngoai ngu", "truyen thong", "tieng anh", "quan tri")):
+            guide_key = "D01"
+        elif any(k in interest_norm for k in ("anh", "phan mem", "lap trinh", "fintech", "cntt", "it")):
+            guide_key = "A01"
+        elif any(k in interest_norm for k in ("hoa", "thuc pham")):
+            guide_key = "D07"
         else:
-            key = "A00"
+            guide_key = "A00"
+    info = _CAREER_GUIDE_DB[guide_key]
 
-    info = _CAREER_GUIDE_DB[key]
+    # 2. Tra cứu kho điểm chuẩn thật 295 trường Đại học
+    db = _load_cutoff_db()
+    schools = db["schools"]
+    schools_norm = db["schools_norm"]
+    rows = db["rows"]
+
+    # Lọc trường nếu học sinh nhắc tên trường hoặc mã trường
+    matched_school_codes: set[str] = set()
+    if school_norm:
+        up_code = truong.strip().upper()
+        if up_code in schools:
+            matched_school_codes.add(up_code)
+        for alias, codes in _SCHOOL_ALIASES.items():
+            if alias in school_norm:
+                matched_school_codes.update(c for c in codes if c in schools)
+        if not matched_school_codes:
+            tokens = [t for t in re.split(r"\s+", school_norm) if len(t) >= 2 and t not in ("dai", "hoc", "truong", "vien")]
+            for sc, sname in schools_norm.items():
+                if school_norm in sname or (tokens and all(t in sname for t in tokens)):
+                    matched_school_codes.add(sc)
+
+    # Tạo bộ từ khóa ngành học để tìm chính xác
+    major_terms: list[str] = []
+    if interest_norm:
+        for k, syns in _MAJOR_SYNONYMS.items():
+            if k in interest_norm:
+                major_terms.extend(syns)
+        if not major_terms:
+            cleaned = re.sub(r"\b(nghe nghiep|nganh|thich|muon|hoc|ve|lam)\b", " ", interest_norm)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            if len(cleaned) >= 2:
+                major_terms.append(cleaned)
+
+    def _match_row(r: tuple) -> bool:
+        sc, yr, mcode, nganh, nganh_norm, to_hop_str, mark, ma_nganh = r
+        if matched_school_codes and sc not in matched_school_codes:
+            return False
+        if method_code != "ALL" and mcode != method_code:
+            return False
+        if explicit_block and mcode == "THPT":
+            if explicit_block not in (to_hop_str or "").upper():
+                return False
+        if major_terms:
+            if not any(term in nganh_norm for term in major_terms):
+                return False
+        return True
+
+    matched = [r for r in rows if _match_row(r)]
+    # Nếu lọc quá chặt không ra kết quả (vd: trường không xét tổ hợp đó), nới lỏng tổ hợp/phương thức
+    if not matched and matched_school_codes:
+        matched = [
+            r for r in rows
+            if r[0] in matched_school_codes
+            and (not major_terms or any(t in r[4] for t in major_terms))
+        ]
+    elif not matched and major_terms and method_code != "ALL":
+        matched = [r for r in rows if any(t in r[4] for t in major_terms)]
+
+    def _fmt_entry(r: tuple) -> dict[str, Any]:
+        sc, yr, mcode, nganh, _, to_hop_str, mark, ma_nganh = r
+        return {
+            "ma_truong": sc,
+            "truong": schools.get(sc, sc),
+            "nganh": re.sub(r"\s+", " ", nganh).strip(),
+            "ma_nganh": ma_nganh,
+            "phuong_thuc": _METHOD_LABELS.get(mcode, mcode),
+            "to_hop": to_hop_str or "Theo phương thức riêng",
+            "diem_chuan": mark,
+            "nam": yr,
+        }
+
+    # 3. Xây dựng kết quả tư vấn có cấu trúc: Tra trường cụ thể HOẶC Chia 3 nhóm nguyện vọng theo điểm
+    cutoff_section: dict[str, Any] = {
+        "total_schools_in_db": len(schools),
+        "total_matched_records": len(matched),
+        "selected_method": _METHOD_LABELS.get(method_code, "Tất cả phương thức (THPT, HSA, TSA, V-ACT, Học bạ, Kết hợp)"),
+    }
+
+    if matched_school_codes:
+        # Nhóm theo phương thức để đọc rất rõ (THPT / HSA / TSA / Kết hợp...)
+        by_m: dict[str, list[dict[str, Any]]] = {}
+        for r in matched:
+            m_lbl = _METHOD_LABELS.get(r[2], r[2])
+            lst = by_m.setdefault(m_lbl, [])
+            if len(lst) < 8:
+                lst.append(_fmt_entry(r))
+        cutoff_section["school_lookup"] = {
+            "schools_found": [f"{c} - {schools.get(c, c)}" for c in sorted(matched_school_codes)[:5]],
+            "cutoffs_by_method": by_m,
+        }
+    elif target_val is not None and matched:
+        # Phân 3 nhóm chiến lược đặt nguyện vọng theo thang điểm tương ứng
+        if method_code == "VACT" or target_val > 200:
+            hi_min, hi_max = target_val + 20, target_val + 110
+            mid_min, mid_max = target_val - 70, target_val + 20
+            safe_min, safe_max = target_val - 180, target_val - 70
+        elif method_code in ("HSA", "TSA") or target_val > 30:
+            hi_min, hi_max = target_val + 2, target_val + 12
+            mid_min, mid_max = target_val - 8, target_val + 2
+            safe_min, safe_max = target_val - 20, target_val - 8
+        else:
+            hi_min, hi_max = target_val + 0.5, target_val + 2.2
+            mid_min, mid_max = target_val - 1.5, target_val + 0.5
+            safe_min, safe_max = target_val - 4.0, target_val - 1.5
+
+        def _pick_diverse(cands: list[tuple], limit: int = 5) -> list[dict[str, Any]]:
+            # Ưu tiên mỗi trường lấy tối đa 1-2 ngành tiêu biểu để gợi ý đa dạng trường
+            out, used_sc = [], {}
+            for r in cands:
+                sc = r[0]
+                if used_sc.get(sc, 0) >= 2:
+                    continue
+                used_sc[sc] = used_sc.get(sc, 0) + 1
+                out.append(_fmt_entry(r))
+                if len(out) >= limit:
+                    break
+            return out
+
+        thu_suc = sorted([r for r in matched if hi_min < r[6] <= hi_max], key=lambda r: r[6])
+        vua_suc = sorted([r for r in matched if mid_min <= r[6] <= mid_max], key=lambda r: abs(r[6] - target_val))
+        an_toan = sorted([r for r in matched if safe_min <= r[6] < safe_min + (safe_max - safe_min)], key=lambda r: -r[6])
+
+        cutoff_section["score_strategy_3_tiers"] = {
+            "target_score": target_val,
+            "nhom_thu_suc_uoc_mo": _pick_diverse(thu_suc, 4),
+            "nhom_vua_suc_muc_tieu": _pick_diverse(vua_suc, 5),
+            "nhom_an_toan_chac_do": _pick_diverse(an_toan, 4),
+        }
+        # Bổ sung thêm đối chiếu HSA & TSA cho cùng ngành để học sinh biết thêm cơ hội thi ĐGNL/ĐGTD
+        if method_code == "THPT" and major_terms:
+            hsa_ref = [_fmt_entry(r) for r in rows if r[2] == "HSA" and any(t in r[4] for t in major_terms)][:3]
+            tsa_ref = [_fmt_entry(r) for r in rows if r[2] == "TSA" and any(t in r[4] for t in major_terms)][:3]
+            if hsa_ref or tsa_ref:
+                cutoff_section["extra_hsa_tsa_options"] = {"HSA": hsa_ref, "TSA": tsa_ref}
+    else:
+        # Chưa có điểm và chưa nêu tên trường -> trả phổ điểm mẫu gồm cả THPT, HSA, TSA
+        sample_by_m: dict[str, list[dict[str, Any]]] = {}
+        for mcode in ("THPT", "HSA", "TSA", "VACT"):
+            sub = [r for r in matched if r[2] == mcode]
+            if sub:
+                # Lấy trải đều từ cao đến trung bình
+                sub.sort(key=lambda r: -r[6])
+                picks = []
+                used_sc = set()
+                for r in sub:
+                    if r[0] not in used_sc:
+                        used_sc.add(r[0])
+                        picks.append(_fmt_entry(r))
+                        if len(picks) >= 4:
+                            break
+                sample_by_m[_METHOD_LABELS[mcode]] = picks
+        cutoff_section["reference_cutoffs_by_method"] = sample_by_m
+
     return {
         "status": "ok",
-        "recommended_block": key,
+        "recommended_block": guide_key,
         "block_name": info["name"],
         "suggested_majors": info["majors"],
         "reference_universities": info["top_unis"],
-        "advice": info["advice"],
-        "user_interest": so_thich or "Chưa nêu cụ thể",
-        "target_score": muc_tieu_diem or "Chưa đặt",
-        "note_gdpt_2018": "Từ kỳ thi THPT 2025 trở đi, học sinh thi 2 môn bắt buộc (Toán, Ngữ văn) và 2 môn tự chọn; có thể kết hợp thêm môn Tin học, Công nghệ hoặc GDKT&PL vào nhiều tổ hợp mới.",
+        "career_outlook_and_advice": info["advice"],
+        "user_input": {
+            "to_hop": to_hop or "Chưa nêu",
+            "so_thich_nganh": so_thich or "Chưa nêu",
+            "muc_tieu_diem": muc_tieu_diem or "Chưa nêu",
+            "phuong_thuc": phuong_thuc or "Tự động",
+            "truong": truong or "Toàn quốc (295 trường)",
+        },
+        "admission_cutoffs_data": cutoff_section,
+        "application_strategy": (
+            "Nguyên tắc đặt nguyện vọng thông minh: 20% nhóm Thử sức (cao hơn mục tiêu 0,5–2 điểm), "
+            "50% nhóm Vừa sức (sát mức điểm thực lực), 30% nhóm An toàn (thấp hơn 1,5–3,5 điểm). "
+            "Nên thi thêm kỳ thi ĐGNL HSA (ĐHQG HN), ĐGTD TSA (Bách khoa HN) hoặc V-ACT (ĐHQG HCM) "
+            "để tăng gấp đôi cơ hội trúng tuyển vào các trường top."
+        ),
+        "note_gdpt_2018": (
+            "Theo quy chế THPT GDPT 2018: thi 2 môn bắt buộc (Toán, Ngữ văn) và 2 môn tự chọn; "
+            "nhiều trường mở rộng thêm tổ hợp có Tin học, Công nghệ và xét quy đổi điểm HSA/TSA."
+        ),
+        "instruction": (
+            "Hãy tư vấn hướng nghiệp đàng hoàng, bài bản và chi tiết dựa trên số liệu điểm chuẩn thật ở trên: "
+            "(1) Đánh giá ngành học, triển vọng nghề nghiệp và khối thi phù hợp; "
+            "(2) Đọc rõ các trường & mức điểm chuẩn thật (nêu rõ cả phương thức THPT, HSA, TSA nếu có, phân 3 nhóm Thử sức / Vừa sức / An toàn khi có điểm mục tiêu); "
+            "(3) Đưa lời khuyên ôn tập & đặt nguyện vọng thực tế, rồi hỏi xem học sinh muốn tra sâu thêm trường hoặc phương thức nào."
+        ),
     }
 
 
